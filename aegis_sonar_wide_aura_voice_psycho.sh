@@ -233,7 +233,7 @@ case "$SUR_MODE" in
   sonar) DESC="Simula ATMOS (5.1.2) | Boost Verticale" ;;
   wide)  DESC="Simula Dolby 7.1 | Allargamento Laterale" ;;
   aura)  DESC="Simula Dolby 6.1 | Allargamento Posteriore" ;;
-  voiceita) DESC="VOICEITA | Priorità ai dialoghi italiani, EQ centrale e surround senza espansione (manuale)" ;;
+  voiceita) DESC="VOICEITA | Priorità ai dialoghi italiani" ;;
 esac
 
 # Log dei parametri finali: utile per confermare cosa è stato interpretato dallo script, soprattutto con parsing flessibile.
