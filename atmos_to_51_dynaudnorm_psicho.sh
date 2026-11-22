@@ -262,11 +262,31 @@ find_atmos_stream() {
   fi
 }
 
+# Aggiorna una sola riga, anche con FFmpeg nativo Windows sotto MSYS2.
+# Il protocollo -progress resta separato da avvisi ed errori su stderr.
+show_processing_progress() {
+  local key value media_time="--:--:--" speed="N/A"
+  local start_seconds=$SECONDS elapsed_seconds
+  while IFS='=' read -r key value; do
+    value="${value//$'\r'/}"
+    case "$key" in
+      out_time) media_time="${value%%.*}" ;;
+      speed) speed="${value// /}" ;;
+      progress)
+        elapsed_seconds=$((SECONDS - start_seconds))
+        printf '\r\033[K==> Elaborazione: %s | velocita: %s | elapsed: %02d:%02d:%02d' \
+          "$media_time" "$speed" "$((elapsed_seconds / 3600))" \
+          "$((elapsed_seconds / 60 % 60))" "$((elapsed_seconds % 60))" >&2
+        ;;
+    esac
+  done
+}
+
 # Encoding e mux nello stesso processo.
 # Nessun candidato MKA intermedio e nessuna gestione forzata dei timestamp.
 encode_complete_candidate() {
-  local output_file="$1" graph="$2"
-  local -a cmd=(ffmpeg -hide_banner -nostdin -stats -xerror -loglevel warning -y
+  local output_file="$1" graph="$2" encode_rc
+  local -a cmd=(ffmpeg -hide_banner -nostdin -nostats -progress pipe:1 -xerror -loglevel warning -y
     -drc_scale:"$A_IDX" 0 -i "$CUR_FILE" -map_metadata 0 -map_chapters 0
     -map "0:V:0?" -c:v copy -map "0:s?" -c:s copy
     -filter_complex "$graph" -map "[aout]"
@@ -283,7 +303,10 @@ encode_complete_candidate() {
   fi
   cmd+=("$output_file")
   printf '==> Elaborazione in corso...\n' >&2
-  "${cmd[@]}"
+  AV_LOG_FORCE_NOCOLOR=1 "${cmd[@]}" | show_processing_progress
+  encode_rc=$?
+  printf '\n' >&2
+  return "$encode_rc"
 }
 
 # Probe limitato: dynaudnorm puo' ritardare i primi pacchetti nel file.
