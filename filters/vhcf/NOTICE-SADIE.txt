@@ -1,0 +1,29 @@
+ClearVoice VHCF — SADIE II source attribution and derivation notice
+
+The distributed vhcf_surround_30deg.wav, vhcf_surround_45deg.wav and
+vhcf_surround_60deg.wav are derived filters, not unmodified SADIE HRIRs.
+The existing coefficients have not been changed by the SONAR/AEGIS VHCF integration.
+
+Source: SADIE II Database, Audio Lab, Department of Electronic Engineering,
+University of York, UK. Data recorded and developed by Cal Armstrong,
+Lewis Thresh and Gavin Kearney.
+Copyright 2018, University of York.
+Licensed under the Apache License, Version 2.0; see LICENSE-SADIE.txt.
+Official database: https://www.york.ac.uk/sadie-project/database.html
+Reference paper: https://doi.org/10.3390/app8112029
+
+Derivation performed for ClearVoice before SONAR/AEGIS VHCF integration:
+SADIE II D1, D2, H3, H4 and H5; differential elevated/reference magnitude
+responses at azimuths 110/250 degrees; ear/direction averaging and subject
+median; 1/6-octave smoothing; target correction clipped to +/-6 dB and
+frequency-tapered; 512-tap minimum-phase FIR design, mono float32 at 48 kHz.
+See metadata.json for source/filter SHA256, directions, design errors and
+library versions; see tools/vhcf/generate_vhcf.py for the original algorithm.
+
+Redistribution review (2026-11-26): retain this attribution/derivation notice
+and the license, retain applicable upstream copyright/patent/trademark
+notices, and reproduce any applicable upstream NOTICE supplied with the
+actual source archives. The external SOFA files/source archives were not
+available in this workspace for that final archive-specific check. This
+notice does not assert that such an upstream NOTICE is absent, and does not
+replace it. Do not treat this integration as final public-release clearance.

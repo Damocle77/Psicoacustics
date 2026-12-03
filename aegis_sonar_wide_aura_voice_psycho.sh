@@ -2,7 +2,7 @@
 set -uo pipefail
 
 # ╭──────────────────────────────────────────────────────────────────────────────────╮
-# │   aegis_sonar_wide_aura_voice_psycho.sh - (Stabile) Novembre 2026                │
+# │   Psychoacoustic Suite - Dicembre 2026 (Stable)                                  │
 # │   By Sandro (D@mocle77) Sabbioni                                                 │
 # │                                                                                  │
 # │   Motore di processing audio offline per tracce 5.1 (EAC3/AC3/PCM).              │
@@ -55,15 +55,17 @@ ATMOS_ORIGINAL_TITLE="EAC3 Atmos Original"
 ATMOS_ORIGINAL_TITLE_LEGACY="EAC3 Atmos (Original)"
 
 # Regola soltanto i rami SLh/SRh di SONAR e AEGIS, non il volume surround totale.
-# Default aumentato del 15% sul solo ramo verticale; normal ripristina il livello precedente.
+# Livello fisso: aumento del 15% sul solo ramo verticale legacy.
 # Valori sperimentali, non altezza misurata.
-HEIGHT_MODE="${HEIGHT_MODE:-increased}"
-case "$HEIGHT_MODE" in
-  reduced) HEIGHT_GAIN_FILTER="volume=0.75," ;;
-  normal)  HEIGHT_GAIN_FILTER="" ;;
-  increased) HEIGHT_GAIN_FILTER="volume=1.15," ;;
-  *) err "HEIGHT_MODE non valido: usare reduced, normal o increased"; exit 1 ;;
-esac
+HEIGHT_GAIN_FILTER="volume=1.15,"
+HEIGHT_ENGINE="${HEIGHT_ENGINE:-legacy}"
+# VHCF: pesi sperimentali per preset (direct + FIR = 1), senza gain height legacy.
+# irnorm=-1 lascia invariati i coefficienti; gtype e' deprecato e inoperante.
+VHCF_AFIR_OPTS="dry=1:wet=1:irnorm=-1:irgain=1:irfmt=mono:minp=64:maxp=512:precision=double"
+# Taratura dei soli layer aggiunti; non modifica FIR, diretto o beta.
+# Confronto impulsi/risposta completa: tools/vhcf/compare_surround.py.
+VHCF_PRESENCE_SCALE="0.85"
+VHCF_LATE_SCALE="0.80"
 
 
 # Controllo dipendenze: ffmpeg e ffprobe sono essenziali per il funzionamento dello script. Se non sono nel PATH, esco con errore.
@@ -75,7 +77,7 @@ usage() {
   cat <<'USAGE'
 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 UTILIZZO:                                                                                                              
-  ./aegis_sonar_wide_aura_voice_psycho.sh <codec> <keep> <bitrate> <preset> <file|"">                  
+  ./aegis_sonar_wide_aura_voice_psycho.sh <codec> <keep> <bitrate> <preset> <file|""> [legacy|vhcf]
   ./aegis_sonar_wide_aura_voice_psycho.sh --files <codec> <keep> <bitrate> <preset> <file1> [file2...]
 
 PARAMETRI:
@@ -85,6 +87,10 @@ PARAMETRI:
   bitrate   : Es. 640k o 768k (default: 640k per AC3, 768k per EAC3).
   preset    : aegis | sonar | wide | aura | voiceita (default: sonar).
   --        : termina le opzioni prima dei nomi file.
+  --mains-bass-trim <dB>: riduce i bassi dei 5 canali principali, da -1.50 a 0.00.
+  --lfe-trim <dB>: riduce il solo LFE, da -2.50 a 0.00.
+  --bass-trim <dB>: opzione precedente, riduce i bassi di tutti i 6 canali, da -1.50 a 0.00.
+    BASS_CONTROL=auto|off (default auto): off disattiva le correzioni ABC.
 
 MODALITA' --files:  Processa soltanto i file elencati. 
 ESEMPIO:
@@ -94,12 +100,14 @@ ESEMPIO:
 
 PRESET DISPONIBILI:
   aegis     -> Simula NEURAL:X (DTS:X)  | Cupola Sonora
-  sonar     -> Simula ATMOS (5.1.2)     | Boost Verticale 
+  sonar     -> Simula Atmos (5.1.2)     | Simulazione Verticale
   wide      -> Simula Dolby (7.1)       | Allargamento Laterale
   aura      -> Simula Dolby (6.1)       | Allargamento Posteriore
   voiceita  -> Dialoghi Italiani (5.1)  | EQ Canale Centrale, Surround senza espansione
 
 NOTA: VOICEITA è un preset manuale per prodotti originali italiani: audio_analyzer non lo seleziona .
+SONAR / AEGIS: legacy (default) | vhcf. VHCF: SONAR 50/50; AEGIS 70/30 (diretto/FIR).
+Il titolo della traccia elaborata include VHCF solo quando usato da SONAR/AEGIS.
 ────────────────────────────────────────────────────────────────────────────────────────────────────────
 USAGE
   exit "${1:-1}"
@@ -112,24 +120,98 @@ is_preset_name() {
     *) return 1 ;;
   esac
 }
-# Controllo se un token è un bitrate valido: deve essere un numero con optional k/M, es. 640k, 768k, 1M, 1.5M, etc.
+# Sintassi intera dei token bitrate, coerente con la validazione effettiva.
 is_bitrate_token() {
-  [[ "$1" =~ ^[0-9]+([.][0-9]+)?([kKmM])?$ ]]
+  [[ "$1" =~ ^[0-9]+([kKmM])?$ ]]
 }
 
 # Controllo argomenti e modalita' multi-file.
 [[ $# -eq 0 || "${1:-}" == "-h" || "${1:-}" == "--help" ]] && usage 0
 # -- separa i parametri dai nomi file prima del parser storico.
 POSITIONAL=()
+BASS_TRIM_DB="0.00"
+MAINS_BASS_TRIM_DB="0.00"
+LFE_TRIM_DB="0.00"
+ABC_MAX_ATTENUATION_DB="1.50"
+ABC_MAX_LFE_ATTENUATION_DB="2.50"
+BASS_CONTROL="${BASS_CONTROL-auto}"
+case "$BASS_CONTROL" in
+  auto|off) ;;
+  *) err "BASS_CONTROL non valido: usare auto o off"; exit 1 ;;
+esac
+abc_bass_seen=0
+abc_mains_seen=0
+abc_lfe_seen=0
 while (( $# > 0 )); do
   case "$1" in
     --) shift; POSITIONAL+=("$@"); break ;;
     --files) POSITIONAL+=("$1"); shift ;;
+    --bass-trim|--mains-bass-trim|--lfe-trim)
+      abc_option="$1"
+      (( $# >= 2 )) || { err "Argomento incompleto: $abc_option"; exit 1; }
+      abc_value="${2/,/.}"
+      abc_option_max="$ABC_MAX_ATTENUATION_DB"
+      [[ "$abc_option" != "--lfe-trim" ]] || abc_option_max="$ABC_MAX_LFE_ATTENUATION_DB"
+      if ! [[ "$abc_value" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] ||
+         ! LC_ALL=C awk -v g="$abc_value" -v max="$abc_option_max" 'BEGIN { exit !(g >= -max && g <= 0) }'; then
+        err "Trim ABC non valido: $2 (intervallo -${abc_option_max}..0.00 dB per $abc_option)"; exit 1
+      fi
+      if [[ "$abc_option" == "--bass-trim" ]]; then
+        (( abc_bass_seen == 0 )) || { err "Opzione duplicata: $abc_option"; exit 1; }
+        abc_bass_seen=1; BASS_TRIM_DB="$abc_value"
+      elif [[ "$abc_option" == "--mains-bass-trim" ]]; then
+        (( abc_mains_seen == 0 )) || { err "Opzione duplicata: $abc_option"; exit 1; }
+        abc_mains_seen=1; MAINS_BASS_TRIM_DB="$abc_value"
+      else
+        (( abc_lfe_seen == 0 )) || { err "Opzione duplicata: $abc_option"; exit 1; }
+        abc_lfe_seen=1; LFE_TRIM_DB="$abc_value"
+      fi
+      shift 2 ;;
     --*) err "Opzione non riconosciuta: $1"; exit 1 ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
 set -- "${POSITIONAL[@]}"
+if (( abc_bass_seen && abc_mains_seen )); then
+  err "--bass-trim e --mains-bass-trim sono alternativi"; exit 1
+fi
+
+# Validare anche in off; soltanto il limite cumulativo e' inapplicabile al bypass.
+abc_total_max="$ABC_MAX_LFE_ATTENUATION_DB"
+# I batch storici con shelf a sei canali mantengono il loro budget originario.
+(( abc_bass_seen == 0 )) || abc_total_max="$ABC_MAX_ATTENUATION_DB"
+if [[ "$BASS_CONTROL" == "off" ]]; then
+  BASS_TRIM_DB="0.00"; MAINS_BASS_TRIM_DB="0.00"; LFE_TRIM_DB="0.00"
+elif ! LC_ALL=C awk -v b="$BASS_TRIM_DB" -v m="$MAINS_BASS_TRIM_DB" -v l="$LFE_TRIM_DB" -v max="$abc_total_max" \
+  'BEGIN { exit !(b+m+l >= -max) }'; then
+  err "Attenuazione cumulativa ABC superiore a ${abc_total_max} dB"; exit 1
+fi
+# Stringhe vuote a zero: nessun filtro, neppure un guadagno unitario.
+ABC_BASS_FILTER=""
+ABC_LFE_FILTER=""
+ABC_MAINS_FILTER=""
+if LC_ALL=C awk -v g="$BASS_TRIM_DB" 'BEGIN { exit !(g < 0) }'; then
+  # Q=0.5: risposta monotona; Q=0.707 genera overshoot per questo filtro FFmpeg.
+  ABC_BASS_FILTER="bass=f=100:t=q:w=0.5:g=${BASS_TRIM_DB},"
+fi
+ABC_MAINS_FILTER="$ABC_BASS_FILTER"
+if LC_ALL=C awk -v g="$MAINS_BASS_TRIM_DB" 'BEGIN { exit !(g < 0) }'; then
+  ABC_MAINS_FILTER="bass=f=100:t=q:w=0.5:g=${MAINS_BASS_TRIM_DB},"
+fi
+if LC_ALL=C awk -v g="$LFE_TRIM_DB" 'BEGIN { exit !(g < 0) }'; then
+  ABC_LFE_FILTER="volume=${LFE_TRIM_DB}dB,"
+fi
+
+# Motore opzionale in coda alla forma singolo-file; precede il valore ambiente.
+# --files conserva l'elenco file senza interpretarne l'ultimo nome come motore.
+if (( $# == 6 )) && [[ "$1" != "--files" ]] &&
+   is_preset_name "$4"; then
+  case "$6" in
+    legacy|vhcf) HEIGHT_ENGINE="$6" ;;
+    *) err "HEIGHT_ENGINE non valido: usare legacy o vhcf"; exit 1 ;;
+  esac
+  set -- "$1" "$2" "$3" "$4" "$5"
+fi
 
 # Margine statico prima dell'encoder, senza scansioni o retry aggiuntivi.
 # Non riduce il lavoro gia' svolto dai limiter e non garantisce un ceiling TP.
@@ -159,7 +241,7 @@ if [[ "${1:-}" == "--files" ]]; then
   SUR_MODE="$5"
   shift 5
   MULTI_FILES=("$@")
-elif (( $# == 5 )) && is_bitrate_token "${3:-}" && is_preset_name "${4:-}"; then
+elif (( $# == 5 )) && is_preset_name "${4:-}"; then
   OUT_CODEC="$1"
   KEEP_ORIG="$2"
   BITRATE="$3"
@@ -191,16 +273,14 @@ case "$OUT_CODEC" in ac3|eac3) ;; *) err "Codec deve essere ac3 o eac3"; exit 1 
 [[ -z "$BITRATE" ]] && {
   [[ "$OUT_CODEC" = "ac3" ]] && BITRATE="640k" || BITRATE="768k"
 }
+is_bitrate_token "$BITRATE" || { err "Bitrate non valido: $BITRATE (atteso un intero con suffisso k/K o M/m opzionale)"; exit 1; }
 [[ "$BITRATE" =~ [kKmM]$ ]] || BITRATE="${BITRATE}k"
 
-# Validazione bitrate continua: accetto tutti i valori nel range 256..768 kbps.
+# Conversione decimale limitata prima dell'aritmetica: evita ottali e overflow.
 BITRATE_LC="${BITRATE,,}"
-if [[ "$BITRATE_LC" =~ ^([0-9]+)$ ]]; then
-  BITRATE_KBPS="${BASH_REMATCH[1]}"
-elif [[ "$BITRATE_LC" =~ ^([0-9]+)k$ ]]; then
-  BITRATE_KBPS="${BASH_REMATCH[1]}"
-elif [[ "$BITRATE_LC" =~ ^([0-9]+)m$ ]]; then
-  BITRATE_KBPS="$(( ${BASH_REMATCH[1]} * 1000 ))"
+if [[ "$BITRATE_LC" =~ ^0*([0-9]{1,3})([km])$ ]]; then
+  BITRATE_KBPS="$(( 10#${BASH_REMATCH[1]} ))"
+  [[ "${BASH_REMATCH[2]}" == m ]] && BITRATE_KBPS="$(( BITRATE_KBPS * 1000 ))"
 else
   err "Bitrate non valido: $BITRATE"
   err "Formato accettato: numero intero opzionalmente con suffisso k o M (es. 256, 320k, 1M)."
@@ -230,7 +310,7 @@ BITRATE="${BITRATE_KBPS}k"
 # Descrizioni preset per log: non sono parte del processing, ma aiutano a capire cosa fa ogni preset senza dover leggere il codice.
 case "$SUR_MODE" in
   aegis) DESC="Simula NEURAL:X (DTS:X) | Cupola Sonora" ;;
-  sonar) DESC="Simula ATMOS (5.1.2) | Boost Verticale" ;;
+  sonar) DESC="Simula Atmos (5.1.2) | Simulazione Verticale" ;;
   wide)  DESC="Simula Dolby 7.1 | Allargamento Laterale" ;;
   aura)  DESC="Simula Dolby 6.1 | Allargamento Posteriore" ;;
   voiceita) DESC="VOICEITA | Priorità ai dialoghi italiani" ;;
@@ -249,6 +329,52 @@ esac
 info "Surround mode:  ${MODE_COLOR}${SUR_MODE}\033[0m ($DESC)"
 info "Bitrate Target: $BITRATE"
 info "Output trim:    ${FINAL_TRIM_DB} dB (dopo master limiter, prima del codec)"
+
+# Eseguito una sola volta, solo per SONAR/AEGIS. Nessun requisito AFIR in legacy.
+configure_height_engine() {
+  local script_dir probe checksum diagnostic
+  case "$HEIGHT_ENGINE" in
+    legacy|vhcf) ;;
+    *) err "HEIGHT_ENGINE non valido: usare legacy o vhcf"; return 1 ;;
+  esac
+  info "${SUR_MODE^^} height engine: $HEIGHT_ENGINE | intensita fissa"
+  case "$HEIGHT_ENGINE" in
+    legacy) info "FIR: nessuno | pesi direct/VHCF: non applicabili (height legacy)"; return 0 ;;
+  esac
+  case "$SUR_MODE" in
+    sonar) VHCF_DIRECT_WEIGHT=0.50; VHCF_WET_WEIGHT=0.50 ;;
+    aegis) VHCF_DIRECT_WEIGHT=0.70; VHCF_WET_WEIGHT=0.30 ;;
+  esac
+  script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" || return 1
+  VHCF_FIR="$script_dir/filters/vhcf/vhcf_surround_45deg.wav"
+  info "FIR: $VHCF_FIR"
+  info "Pesi direct/VHCF: $VHCF_DIRECT_WEIGHT/$VHCF_WET_WEIGHT (normalize=0)"
+  [[ -r "$VHCF_FIR" ]] || { err "FIR VHCF assente o non leggibile: $VHCF_FIR"; return 1; }
+  command -v sha256sum >/dev/null 2>&1 || { err "VHCF richiede sha256sum per verificare il FIR"; return 1; }
+  checksum="$(sha256sum -- "$VHCF_FIR")" || { err "Lettura FIR VHCF fallita"; return 1; }
+  # SHA256 del FIR ufficiale distribuito, registrato anche in filters/vhcf/metadata.json.
+  [[ "${checksum%% *}" == "7f33b28036bdc062248dcdfcb4fbe9d069efd699c17469fed7d0045e51ae21f1" ]] || {
+    err "FIR VHCF non valido: SHA256 diverso dal filtro ufficiale a 45 gradi"; return 1;
+  }
+  probe="$(ffprobe -v error -select_streams a -show_entries stream=codec_name,sample_rate,channels,duration_ts \
+    -of csv=p=0 "$VHCF_FIR" 2>&1)" || { err "Caricamento FIR VHCF fallito: $probe"; return 1; }
+  probe="${probe//$'\r'/}"
+  [[ "$probe" == "pcm_f32le,48000,1,512" ]] || {
+    err "Formato FIR VHCF non valido (atteso float32 mono, 48000 Hz, 512 campioni): $probe"; return 1;
+  }
+  # Prova reale: verifica filtro, tutte le opzioni richieste e caricamento coefficienti.
+  # Nessun ricampionamento/normalizzazione del FIR, nessun file temporaneo.
+  if ! diagnostic="$(ffmpeg -hide_banner -nostdin -v error -xerror \
+    -f lavfi -i 'anullsrc=r=48000:cl=mono:d=0.03' -i "$VHCF_FIR" \
+    -filter_complex "[0:a][1:a]afir=${VHCF_AFIR_OPTS}[check]" -map '[check]' -f null - 2>&1)"; then
+    err "FFmpeg incompatibile con ${SUR_MODE^^} VHCF o caricamento FIR fallito: $diagnostic"
+    err "Opzioni richieste: afir=$VHCF_AFIR_OPTS"
+    return 1
+  fi
+}
+if [[ "$SUR_MODE" == "sonar" || "$SUR_MODE" == "aegis" ]]; then
+  configure_height_engine || exit 1
+fi
 
 # Identifica la traccia 5.1 migliore privilegiando lingua italiana e flag default.
 # Esiti: 0 = traccia trovata, 1 = nessuna 5.1 idonea, 2 = probe fallito.
@@ -378,28 +504,29 @@ fi
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 # EQ della voce per i preset surround, mirato all'intelligibilità.
-# Taratura FC: +4.0 dB nominali su tutti i preset.
+# Taratura FC: +2.75 dB nei preset spaziali, +3.25 dB in VOICEITA.
+# Sostegno moderato del centrale con presenza EQ contenuta; non isola i dialoghi.
 # Il gain precede i limiter FC e master: sui passaggi forti la dinamica può ridursi.
 read -r -d '' VOICE_EQ_BASE <<'EOF' || true
 [FC]highpass=f=20:t=q:w=0.707,equalizer=f=150:t=q:w=1.1:g=0.2,equalizer=f=450:t=q:w=1.2:g=-0.6,equalizer=f=1100:t=q:w=1.4:g=0.8,equalizer=f=7200:t=q:w=2.5:g=-0.9[FC_pre];
 EOF
 read -r -d '' VOICE_DELTA_SONAR <<'EOF' || true
-[FC_pre]volume=4.0dB,equalizer=f=1650:t=q:w=1.6:g=0.9,equalizer=f=2450:t=q:w=1.3:g=1.6,equalizer=f=3800:t=q:w=2.0:g=1.0,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
+[FC_pre]volume=2.75dB,equalizer=f=1650:t=q:w=1.6:g=0.6,equalizer=f=2450:t=q:w=1.3:g=1.1,equalizer=f=3800:t=q:w=2.0:g=0.7,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
 EOF
 read -r -d '' VOICE_DELTA_AEGIS <<'EOF' || true
-[FC_pre]volume=4.0dB,equalizer=f=1650:t=q:w=1.6:g=0.9,equalizer=f=2450:t=q:w=1.3:g=1.5,equalizer=f=3800:t=q:w=2.0:g=1.0,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
+[FC_pre]volume=2.75dB,equalizer=f=1650:t=q:w=1.6:g=0.6,equalizer=f=2450:t=q:w=1.3:g=1.0,equalizer=f=3800:t=q:w=2.0:g=0.7,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
 EOF
 read -r -d '' VOICE_DELTA_WIDE <<'EOF' || true
-[FC_pre]volume=4.0dB,equalizer=f=1650:t=q:w=1.6:g=0.9,equalizer=f=2450:t=q:w=1.3:g=1.6,equalizer=f=3800:t=q:w=2.0:g=1.0,equalizer=f=6800:t=q:w=2.0:g=-0.9,volume=0.96[FCv];
+[FC_pre]volume=2.75dB,equalizer=f=1650:t=q:w=1.6:g=0.6,equalizer=f=2450:t=q:w=1.3:g=1.1,equalizer=f=3800:t=q:w=2.0:g=0.7,equalizer=f=6800:t=q:w=2.0:g=-0.9,volume=0.96[FCv];
 EOF
 read -r -d '' VOICE_DELTA_AURA <<'EOF' || true
-[FC_pre]volume=4.0dB,equalizer=f=1650:t=q:w=1.6:g=0.8,equalizer=f=2450:t=q:w=1.3:g=1.4,equalizer=f=3800:t=q:w=2.0:g=0.9,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
+[FC_pre]volume=2.75dB,equalizer=f=1650:t=q:w=1.6:g=0.5,equalizer=f=2450:t=q:w=1.3:g=0.9,equalizer=f=3800:t=q:w=2.0:g=0.6,equalizer=f=6800:t=q:w=2.0:g=-1.0,volume=0.96[FCv];
 EOF
 # VOICEITA: priorità ai dialoghi italiani con riduzione delle medio-basse e presenza moderata.
 # Catena FC autonoma; non sommare VOICE_EQ_BASE. Taratura fissa da valutare all'ascolto.
-# Sostegno FC +4.0 dB nominali, a EQ invariata.
+# Sostegno FC +3.25 dB nominali e presenza EQ contenuta, senza espansione surround.
 read -r -d '' VOICE_DELTA_VOICEITA <<'EOF' || true
-[FC]highpass=f=20:t=q:w=0.707,volume=4.0dB,equalizer=f=150:t=q:w=1.1:g=0.2,equalizer=f=300:t=q:w=1.0:g=-1.0,equalizer=f=450:t=q:w=1.2:g=-0.6,equalizer=f=1650:t=q:w=1.6:g=0.7,equalizer=f=2450:t=q:w=1.3:g=1.4,equalizer=f=3800:t=q:w=2.0:g=0.9,volume=0.95[FCv];
+[FC]highpass=f=20:t=q:w=0.707,volume=3.25dB,equalizer=f=150:t=q:w=1.1:g=0.2,equalizer=f=300:t=q:w=1.0:g=-1.0,equalizer=f=450:t=q:w=1.2:g=-0.6,equalizer=f=1650:t=q:w=1.6:g=0.5,equalizer=f=2450:t=q:w=1.3:g=1.1,equalizer=f=3800:t=q:w=2.0:g=0.7,volume=0.95[FCv];
 EOF
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -478,17 +605,82 @@ EOF
 # PROFILI PRESET
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+# Riusa presence, late, diretto e gain finale dal template legacy senza riscriverli.
+# VHCF sostituisce l'unico ramo diretto con y=(1-beta)*x+beta*FIR(x), x=SLd/SRd.
+# Rimuove il ramo height empirico, conservando i pesi del preset scelto.
+build_vhcf_height_graph() {
+  local line side expected weights template="$1"
+  case "$SUR_MODE" in
+    sonar) weights='1 0.6 0.4 0.2' ;;
+    aegis) weights='1.05 0.80 0.70 0.45' ;;
+    *) err "Template VHCF non previsto per $SUR_MODE" >&2; return 1 ;;
+  esac
+  # Ogni trasformazione richiede una sola occorrenza del frammento atteso.
+  # Se cambia il template legacy, interrompere invece di produrre un graph parziale.
+  for side in SL SR; do
+    for expected in \
+      "[${side}]asplit=4[${side}d_in][${side}p_in][${side}h_in][${side}late_in];" \
+      $'\n'"[${side}d_in]" "[${side}d];" $'\n'"[${side}h_in]" "[${side}h];" \
+      "[${side}d][${side}p][${side}h][${side}late]amix=inputs=4:weights='$weights':normalize=0,"; do
+      if [[ "$template" != *"$expected"* || "${template#*"$expected"}" == *"$expected"* ]]; then
+        err "Template VHCF incoerente: attesa una sola occorrenza di $expected" >&2
+        return 1
+      fi
+    done
+  done
+  printf '[1:a:0]asplit=2[VHCF_SL][VHCF_SR];\n'
+  while IFS= read -r line; do
+    case "$line" in
+      '[SL]asplit='*|'[SR]asplit='*)
+        side="${line:1:2}"
+        printf '[%s]asplit=3[%sd_in][%sp_in][%slate_in];\n' "$side" "$side" "$side" "$side"
+        ;;
+      '[SLh_in]'*|'[SRh_in]'*) ;; # Solo il ramo height legacy.
+      '[SLp_in]'*|'[SRp_in]'*)
+        side="${line:1:2}"
+        printf '%s,volume=%s[%sp];\n' "${line%"[${side}p];"}" "$VHCF_PRESENCE_SCALE" "$side"
+        ;;
+      '[SLlate_in]'*|'[SRlate_in]'*)
+        side="${line:1:2}"
+        printf '%s,volume=%s[%slate];\n' "${line%"[${side}late];"}" "$VHCF_LATE_SCALE" "$side"
+        ;;
+      '[SLd_in]'*|'[SRd_in]'*)
+          side="${line:1:2}"
+          [[ "$line" == *"[${side}d];" ]] || { err "Ramo diretto VHCF incoerente: $side" >&2; return 1; }
+          printf '%s,asplit=2[%sdry][%sfir_in];\n' "${line%"[${side}d];"}" "$side" "$side"
+          printf '[%sfir_in][VHCF_%s]afir=%s[%swet];\n' "$side" "$side" "$VHCF_AFIR_OPTS" "$side"
+          printf "[%sdry][%swet]amix=inputs=2:weights='%s %s':normalize=0:duration=first[%sd];\n" \
+            "$side" "$side" "$VHCF_DIRECT_WEIGHT" "$VHCF_WET_WEIGHT" "$side"
+        ;;
+      '[SLd][SLp][SLh]'*|'[SRd][SRp][SRh]'*)
+        side="${line:1:2}"
+        line="${line//"[${side}h]"/}"
+        line="${line/inputs=4/inputs=3}"
+        line="${line/1 0.6 0.4 0.2/1 0.6 0.2}"
+        printf '%s\n' "${line/1.05 0.80 0.70 0.45/1.05 0.80 0.45}"
+        ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done <<<"$1"
+}
+
 # Funzione per impostare i blocchi di processing in base al preset selezionato. Ogni preset ha un set specifico di filtri e guadagni.
 set_preset_profile() {
   case "$SUR_MODE" in
     sonar)
       SUR_BLOCK="$SUR_FILTERS_SONAR"
+      if [[ "$HEIGHT_ENGINE" != "legacy" ]]; then
+        SUR_BLOCK="$(build_vhcf_height_graph "$SUR_FILTERS_SONAR")" || return 1
+      fi
       VOICE_BLOCK="${VOICE_EQ_BASE}${VOICE_DELTA_SONAR}"
       DECORR_GAIN="$DECORR_GAIN_SONAR"
       MODE_TITLE="SONAR"
       ;;
     aegis)
       SUR_BLOCK="$SUR_FILTERS_AEGIS"
+      if [[ "$HEIGHT_ENGINE" != "legacy" ]]; then
+        SUR_BLOCK="$(build_vhcf_height_graph "$SUR_FILTERS_AEGIS")" || return 1
+      fi
       VOICE_BLOCK="${VOICE_EQ_BASE}${VOICE_DELTA_AEGIS}"
       DECORR_GAIN="$DECORR_GAIN_AEGIS"
       MODE_TITLE="AEGIS"
@@ -516,9 +708,12 @@ set_preset_profile() {
       exit 1
       ;;
   esac
+  if [[ ( "$SUR_MODE" == "sonar" || "$SUR_MODE" == "aegis" ) && "$HEIGHT_ENGINE" == "vhcf" ]]; then
+    MODE_TITLE+=" VHCF"
+  fi
   SUR_BLOCK="${SUR_BLOCK//__HEIGHT_GAIN_FILTER__/$HEIGHT_GAIN_FILTER}"
   case "$SUR_MODE" in
-    sonar|aegis) info "Contributo verticale: $HEIGHT_MODE (sperimentale; output 5.1)" ;;
+    sonar|aegis) info "Contributo verticale: intensita fissa (output 5.1)" ;;
   esac
 }
 
@@ -565,16 +760,18 @@ EOF
 # - applica il trim statico ai sei canali dopo il master, prima della codifica.
 # - EQ dei preset nei rispettivi rami.
 build_output_join_graph() {
+  # ABC solo sui segnali finali: nessuna modifica agli ingressi di VHCF/ambience.
+  # FL/FR e surround non hanno limiter individuali: resta il solo master esistente.
   # Dopo preset e decorrelazione, prima dei limiter; una sola volta per surround.
   local surround_presence_gain="0.1"
   [[ "$SUR_MODE" = "voiceita" ]] && surround_presence_gain="0.2"
   cat <<EOF
-[FLp]aformat=channel_layouts=mono[FLf];
-[FRp]aformat=channel_layouts=mono[FRf];
-[FCv]alimiter=${FC_LIMITER_OPTS},aformat=channel_layouts=mono[FCf];
-[LFE]aformat=channel_layouts=mono,alimiter=limit=0.90:attack=2.0:release=120:level=0:latency=1[LFEf];
-[SL_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},aformat=channel_layouts=mono[SLf];
-[SR_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},aformat=channel_layouts=mono[SRf];
+[FLp]${ABC_MAINS_FILTER}aformat=channel_layouts=mono[FLf];
+[FRp]${ABC_MAINS_FILTER}aformat=channel_layouts=mono[FRf];
+[FCv]${ABC_MAINS_FILTER}alimiter=${FC_LIMITER_OPTS},aformat=channel_layouts=mono[FCf];
+[LFE]aformat=channel_layouts=mono,${ABC_BASS_FILTER}${ABC_LFE_FILTER}alimiter=limit=0.90:attack=2.0:release=120:level=0:latency=1[LFEf];
+[SL_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},${ABC_MAINS_FILTER}aformat=channel_layouts=mono[SLf];
+[SR_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},${ABC_MAINS_FILTER}aformat=channel_layouts=mono[SRf];
 [FLf][FRf][FCf][LFEf][SLf][SRf]join=inputs=6:channel_layout=5.1(side):map=0.0-FL|1.0-FR|2.0-FC|3.0-LFE|4.0-SL|5.0-SR,
 alimiter=${MASTER_LIMITER_OPTS},${FINAL_TRIM_FILTER}aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=5.1(side)[aout]
 EOF
@@ -619,6 +816,12 @@ encode_and_mux_output() {
 
   cmd+=(
     "${INPUT_DECODER_OPTS[@]}" -i "$CUR_FILE"
+  )
+  # Il media resta input 0; il FIR è sempre input 1 e non viene mai mappato in output.
+  if [[ ( "$SUR_MODE" == "sonar" || "$SUR_MODE" == "aegis" ) && "$HEIGHT_ENGINE" == "vhcf" ]]; then
+    cmd+=( -i "$VHCF_FIR" )
+  fi
+  cmd+=(
     -map_metadata 0 -map_chapters 0
     -filter_complex "$filter_complex"
     -map "0:V:0?" -c:v copy
@@ -711,6 +914,11 @@ trap 'warn "Terminato: temporanei conservati per il debug"; exit 143' TERM
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 # Il ciclo principale elabora tutti i file trovati, uno alla volta. Per ogni file:
 OVERWRITE_ALL=false
+# Ogni comando del batch e' un nuovo processo: eredita la scelta "tutti"
+# dal file temporaneo condiviso, creato e rimosso da run_processing.sh.
+if [[ -n "${CLEARVOICE_BATCH_OVERWRITE_FILE:-}" && -f "$CLEARVOICE_BATCH_OVERWRITE_FILE" ]]; then
+  OVERWRITE_ALL=true
+fi
 OK_COUNT=0
 ERR_COUNT=0
 
@@ -721,7 +929,9 @@ for CUR_FILE in "${FILES[@]}"; do
   if [[ -z "$INPUT_FILE" ]]; then
     case "$(basename "$CUR_FILE")" in
       *_AC3_Aegis.mkv|*_AC3_Sonar.mkv|*_AC3_Wide.mkv|*_AC3_Aura.mkv|*_AC3_Voice.mkv|*_AC3_Voiceita.mkv|\
-      *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv)
+      *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv|\
+      *_AC3_Sonar_VHCF.mkv|*_EAC3_Sonar_VHCF.mkv|*_AC3_Sonar_NoHeight.mkv|*_EAC3_Sonar_NoHeight.mkv|\
+      *_AC3_Aegis_VHCF.mkv|*_EAC3_Aegis_VHCF.mkv)
         warn "File già processato → salto: $CUR_FILE"
         continue
         ;;
@@ -791,8 +1001,14 @@ for CUR_FILE in "${FILES[@]}"; do
 
   # Imposto il profilo preset per questo file, costruisco il filter_complex dinamicamente, e preparo il comando ffmpeg. Se il file esiste già, chiedo conferma prima di sovrascrivere.
   report_atmos_source "$CUR_FILE"
-  set_preset_profile
+  set_preset_profile || { ((ERR_COUNT++)); continue; }
+  info "ABC V2: ${BASS_CONTROL^^} | Mains Bass Trim: ${MAINS_BASS_TRIM_DB} dB | LFE Trim: ${LFE_TRIM_DB} dB | Bass Trim legacy (6 canali): ${BASS_TRIM_DB} dB"
   OUT_FILE="${CUR_FILE%.*}_${OUT_CODEC^^}_${SUR_MODE^}.mkv"
+  if [[ "$SUR_MODE" == "sonar" || "$SUR_MODE" == "aegis" ]]; then
+    case "$HEIGHT_ENGINE" in
+      vhcf) OUT_FILE="${OUT_FILE%.mkv}_VHCF.mkv" ;;
+    esac
+  fi
 
   # Se il file di output esiste già, chiedo conferma prima di sovrascrivere (con opzione "tutti" per sovrascrivere tutto senza chiedere).
   if [[ -f "$OUT_FILE" ]]; then
@@ -827,6 +1043,13 @@ for CUR_FILE in "${FILES[@]}"; do
         ans="${ans//$'\r'/}"
         case "${ans,,}" in
           t|tutti)
+            if [[ -n "${CLEARVOICE_BATCH_OVERWRITE_FILE:-}" ]]; then
+              if ! printf 'all\n' > "$CLEARVOICE_BATCH_OVERWRITE_FILE"; then
+                err "Impossibile condividere la scelta tutti con il batch → salto: $OUT_FILE"
+                ((ERR_COUNT++))
+                continue
+              fi
+            fi
             OVERWRITE_ALL=true
             info "God mode attivato: sovrascriverò tutto da qui in poi senza pietà."
             ;;
@@ -857,7 +1080,7 @@ done
 # Log finale: riepilogo con exit code reale (1 se almeno un file è fallito).
 # Conteggio per il solo riepilogo: ogni file termina in riuscito, fallito o saltato.
 SKIP_COUNT=$(( ${#FILES[@]} - OK_COUNT - ERR_COUNT ))
-section "RIEPILOGO"
+section "ESITO ELABORAZIONE"
 info "Riusciti: $OK_COUNT | Falliti: $ERR_COUNT | Saltati: $SKIP_COUNT"
 if (( ERR_COUNT > 0 )); then
   err "Elaborazione completata con errori."
@@ -869,4 +1092,4 @@ if (( OK_COUNT == 0 )); then
   warn "Nessun file elaborato."
   exit 0
 fi
-ok "Elaborazione completata."
+exit 0

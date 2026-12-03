@@ -2,7 +2,7 @@
 set -uo pipefail
 
 # ╭─────────────────────────────────────────────────────────────────────────────────╮
-# │   audio_analyzer_psycho.sh - (Stabile) Novembre 2026                            │
+# │   Psychoacoustic Suite - Dicembre 2026 (Stable)                                 │
 # │   By Sandro (D@mocle77) Sabbioni                                                │
 # │                                                                                 │
 # │   Sonda euristica per l'analisi offline di container multimediali 5.1.          │
@@ -18,7 +18,7 @@ set -uo pipefail
 # │     - Width    = RMS(SIDE) - RMS(MID)                                           │
 # │                                                                                 │
 # │   sicurezza -> evidenza temporale -> SONAR -> WIDE -> AURA -> AEGIS.            │
-# │   Campione insufficiente/disaccordo irrisolto -> INCONCLUSIVE, nessun comando. │
+# │   Campione insufficiente/disaccordo irrisolto -> INCONCLUSIVE, nessun comando.  │
 # │   Voce debole/mascherata e provenienza Atmos restano diagnostiche.              │
 # │   Le misure RMS dei canali vengono raccolte in un solo passaggio FFmpeg.        │
 # │   Decodifica AC3/EAC3 con DRC Dolby disattivata, come nel processore.           │
@@ -27,6 +27,16 @@ set -uo pipefail
 # │   Verdetto: servono almeno 2/3 di consenso; parita'/spread > 4 dB -> MIXED.     │
 # ╰─────────────────────────────────────────────────────────────────────────────────╯
 # Note:
+# - L'analyzer misura e sceglie il preset; run=si genera il batch senza avviarlo.
+# - Eseguire poi: bash ./run_processing.sh [legacy|vhcf].
+# - Il batch trasferisce i trim ABC per-file; il processore diretto non legge la cache.
+# - Nell'uso diretto specificare --mains-bass-trim e --lfe-trim; default entrambi zero.
+# - legacy e' il default del processore se HEIGHT_ENGINE non e' esportato.
+# - vhcf applica AEGIS 70% diretto / 30% FIR e SONAR 50% diretto / 50% FIR.
+# - I pesi sono fissi e sperimentali; WIDE, AURA e VOICEITA ignorano il motore.
+# - Il motore si sceglie nel batch, non negli argomenti dell'analyzer.
+# - Rigenerare i vecchi batch per usare il nuovo argomento finale.
+# - Gli output legacy e SONAR/AEGIS VHCF sono esclusi dall'analisi e dal batch.
 C_INFO="\033[0;36m[INFO]\033[0m"
 C_WARN="\033[0;33m[WARNING]\033[0m"
 C_MAPPING="\033[0;33m[MAPPING]\033[0m"
@@ -95,6 +105,7 @@ MODALITA' INPUT:
   directory : Analizza tutti i file compatibili dentro la directory indicata.
   ""        : Analizza tutti i file compatibili nella cartella corrente.
   --files   : Analizza solo i file elencati esplicitamente dopo i parametri.
+  
 PARAMETRI:
   codec   : eac3    (Default) Codec per il batch file generato.
             ac3     Alternativa.
@@ -103,10 +114,20 @@ PARAMETRI:
   bitrate : Default automatico: AC3  = 640k - EAC3 = 768k
   run     : si      (Default) Genera o aggiorna run_processing.sh.
             no      Esegue solo l'analisi senza creare/modificare il batch.
+
+NOTA ABC (Adaptive Bass Control):
+La scelta del motore legacy o vhcf è indipendente da ABC.
+Per disattivare ABC impostare BASS_CONTROL=off.
+
 ESEMPI:
   ./audio_analyzer_psycho.sh eac3 no 768k si "film.mkv"
   ./audio_analyzer_psycho.sh eac3 no 768k si ""
   ./audio_analyzer_psycho.sh --files eac3 no 768k no ep1.mkv ep4.mkv
+
+ESECUZIONE DEL BATCH (dopo l'analisi con run=si):
+  bash ./run_processing.sh vhcf    -> AEGIS 70/30 e SONAR 50/50 (diretto/FIR).
+  bash ./run_processing.sh legacy  -> Trattamento classico di AEGIS e SONAR.
+  bash ./run_processing.sh         -> Eredita HEIGHT_ENGINE; default legacy.
 
 REGOLAZIONI AUTOMATICHE:
   Analyzer seleziona esclusivamente AEGIS, SONAR, WIDE o AURA come preset filtro.
@@ -123,6 +144,11 @@ USAGE
 MULTI_FILES_MODE=false
 MULTI_FILES=()
 CREATE_RUN="si"
+BASS_CONTROL="${BASS_CONTROL-auto}"
+case "$BASS_CONTROL" in
+  auto|off) ;;
+  *) err "BASS_CONTROL non valido: usare auto o off"; exit 1 ;;
+esac
 
 # Modalità --files: i primi 3 argomenti dopo --files sono codec, keep, bitrate.
 # Il token successivo è interpretato come run solo se vale esattamente si oppure no;
@@ -179,10 +205,10 @@ case "$CREATE_RUN" in si|no) ;; *) err "Run '$CREATE_RUN' non valido. Usa si o n
 # Validazione allineata al processore: step da 64 kbps, AC3 fino a 640k,
 # EAC3 fino a 768k. Evita di generare un run_processing.sh non eseguibile.
 BITRATE_LC="${BATCH_BITRATE,,}"
-if [[ "$BITRATE_LC" =~ ^([0-9]+)k$ ]]; then
-  BITRATE_KBPS="${BASH_REMATCH[1]}"
-elif [[ "$BITRATE_LC" =~ ^([0-9]+)m$ ]]; then
-  BITRATE_KBPS="$(( ${BASH_REMATCH[1]} * 1000 ))"
+# Limita le cifre prima dell'aritmetica e interpreta gli zeri iniziali in base 10.
+if [[ "$BITRATE_LC" =~ ^0*([0-9]{1,3})([km])$ ]]; then
+  BITRATE_KBPS="$(( 10#${BASH_REMATCH[1]} ))"
+  [[ "${BASH_REMATCH[2]}" == m ]] && BITRATE_KBPS="$(( BITRATE_KBPS * 1000 ))"
 else
   err "Bitrate non valido: $BATCH_BITRATE"
   usage
@@ -213,7 +239,7 @@ info "Livello di ascolto: regolare sull'AVR; nessun recupero loudness automatico
 # un futuro cambio dell'algoritmo non puo' riutilizzare risultati obsoleti.
 ANALYZER_CACHE="${ANALYZER_CACHE:-1}"
 ANALYZER_CACHE_DIR="${ANALYZER_CACHE_DIR:-.clearvoice_analyzer_cache}"
-ANALYZER_CACHE_SCHEMA="temporal-surround"
+ANALYZER_CACHE_SCHEMA="temporal-surround-abc-v2-bands"
 ANALYZER_PROGRESS_INTERVAL="${ANALYZER_PROGRESS_INTERVAL:-10}"
 
 if ! [[ "$ANALYZER_CACHE" =~ ^[01]$ ]]; then
@@ -247,6 +273,31 @@ LFE_VERY_HOT_DB=-2.0
 BASS_REFERENCE_GATE_DB=-60.0
 BASS_RELATIVE_GATE_DB=30.0
 BASS_HOT_DB=6.0
+
+# ABC V2: curve empiriche continue, misure mains senza LFE.
+# Budget conservativo condiviso; nessuna modulazione durante il film.
+ABC_MIN_VALID_SECONDS=10.0
+ABC_MIN_VALID_RATIO=0.05
+ABC_COVERAGE_TOLERANCE=0.000002
+ABC_MAX_TRIM_DB=1.50
+# Il budget base resta invariato; il margine extra e' riservato al solo LFE.
+ABC_TOTAL_MAX_TRIM_DB=2.50
+ABC_LFE_EXTRA_START=1.25
+ABC_MAINS_DELTA_START=4.0
+ABC_MAINS_DELTA_FULL=10.0
+ABC_MAINS_P95_START=14.0
+ABC_MAINS_P95_FULL=20.0
+ABC_MAINS_PERSIST_START=0.15
+ABC_MAINS_PERSIST_FULL=0.45
+ABC_BAND_DELTA_START=0.0
+ABC_BAND_DELTA_FULL=4.0
+ABC_LFE_DELTA_START=0.0
+ABC_LFE_DELTA_FULL=6.0
+ABC_LFE_PERSIST_START=0.50
+ABC_LFE_PERSIST_FULL=0.90
+ABC_TOTAL_DELTA_START=6.0
+# Conferma energetica LFE: piena a +10 dB; gli altri fattori restano invariati.
+ABC_TOTAL_DELTA_FULL=10.0
 
 # Width Mid/Side sotto questa soglia = surround collassati/stretti (poca separazione L/R).
 # In quel caso, a parita' di Delta, una ricostruzione laterale (WIDE) rende di piu'
@@ -299,7 +350,7 @@ case "$SONAR_IMMERSIVE_PREFERENCE" in
   off|on) ;;
   *) err "SONAR_IMMERSIVE_PREFERENCE non valido (usa off oppure on)"; exit 1 ;;
 esac
-# Idoneita immersiva sperimentale: tutte le condizioni devono concordare.
+# Idoneita immersiva: tutte le condizioni devono concordare.
 SONAR_IMMERSIVE_MIN_DELTA_DB="${SONAR_IMMERSIVE_MIN_DELTA_DB:--6}"
 SONAR_IMMERSIVE_MAX_DELTA_DB="${SONAR_IMMERSIVE_MAX_DELTA_DB:-0}"
 SONAR_IMMERSIVE_MIN_ACTIVITY_RATIO="${SONAR_IMMERSIVE_MIN_ACTIVITY_RATIO:-0.5}"
@@ -376,6 +427,9 @@ GLOBAL_TEMPORAL_VALUES=()
 GLOBAL_SELECTION_MODE_VALUES=()
 GLOBAL_MEASUREMENT_CONFIDENCE_VALUES=()
 GLOBAL_TEMPORAL_ASSESSMENT_VALUES=()
+GLOBAL_ABC_PROFILE_VALUES=()
+GLOBAL_ABC_BASS_VALUES=()
+GLOBAL_ABC_LFE_VALUES=()
 
 # ────────────────────────────────────────────────────────────────────────────────
 # Raccolta file
@@ -421,7 +475,9 @@ FILTERED_FILES=()
 for f in "${FILES[@]}"; do
   case "$f" in
     *_AC3_Aegis.mkv|*_AC3_Sonar.mkv|*_AC3_Wide.mkv|*_AC3_Aura.mkv|*_AC3_Voice.mkv|*_AC3_Voiceita.mkv|\
-    *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv)
+    *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv|\
+    *_AC3_Sonar_VHCF.mkv|*_EAC3_Sonar_VHCF.mkv|*_AC3_Aegis_VHCF.mkv|*_EAC3_Aegis_VHCF.mkv|\
+    *_AC3_Sonar_NoHeight.mkv|*_EAC3_Sonar_NoHeight.mkv)
       info "Skip output gia' processato: $f"
       continue
       ;;
@@ -741,6 +797,104 @@ classify_preset() {
   printf '%s|%s|%s' "$preset" "$(preset_color "$preset")" "$rest"
 }
 
+# Input: delta/P95/persistenza e copertura mains, evidenza/copertura LFE,
+# delta bassi totali, durata analizzata, safety e delta delle tre sottobande mains.
+# Output: profilo|mains trim|LFE trim|mains delta|motivo.
+# Nessuna decodifica o decisione persistita: si richiama anche dopo cache HIT.
+classify_abc() {
+  # mains delta/P95/persistenza/secondi/frazione, LFE delta/VERY_HOT/secondi/
+  # frazione, bass delta totale, durata, safety, tre delta mains sottobanda.
+  local values
+  values=$(printf '%s|' "$@")
+  LC_ALL=C awk -F'|' -v secs="$ABC_MIN_VALID_SECONDS" -v ratio="$ABC_MIN_VALID_RATIO" \
+    -v tol="$ABC_COVERAGE_TOLERANCE" -v cap="$ABC_MAX_TRIM_DB" \
+    -v totalcap="$ABC_TOTAL_MAX_TRIM_DB" -v extra_start="$ABC_LFE_EXTRA_START" \
+    -v md0="$ABC_MAINS_DELTA_START" -v md1="$ABC_MAINS_DELTA_FULL" \
+    -v mp0="$ABC_MAINS_P95_START" -v mp1="$ABC_MAINS_P95_FULL" \
+    -v mt0="$ABC_MAINS_PERSIST_START" -v mt1="$ABC_MAINS_PERSIST_FULL" \
+    -v mb0="$ABC_BAND_DELTA_START" -v mb1="$ABC_BAND_DELTA_FULL" \
+    -v ld0="$ABC_LFE_DELTA_START" -v ld1="$ABC_LFE_DELTA_FULL" \
+    -v lt0="$ABC_LFE_PERSIST_START" -v lt1="$ABC_LFE_PERSIST_FULL" \
+    -v bd0="$ABC_TOTAL_DELTA_START" -v bd1="$ABC_TOTAL_DELTA_FULL" '
+    function finite(v,n) {
+      if(v !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$/) return 0
+      n=v+0; return n==n && n-n==0
+    }
+    function fraction(v) {return v>=0 && v<=1}
+    function abs(v) {return v<0?-v:v}
+    # A 48 kHz, sei o piu decimali ricostruiscono il campione esatto.
+    # Le cache V2 storiche a tre decimali hanno un errore massimo di 24 campioni.
+    function samples(t) {return int(t*48000+0.5)}
+    function duration_slack(t) {return t ~ /^[0-9]+\.[0-9][0-9][0-9]$/ ? 24 : 0}
+    function time_consistent(s,r,d,n,total,slack) {
+      n=samples(s); total=samples(d); slack=duration_slack(s)
+      return total>0 && n>=0 && n<=total+slack && abs(n-r*total)<=slack+tol*total
+    }
+    function ramp(x,a,b,t) {t=(x-a)/(b-a); if(t<=0)return 0; if(t>=1)return 1; return t*t*(3-2*t)}
+    function covered(s,r,d) {return samples(s)>=secs*48000 && r>=ratio && time_consistent(s,r,d)}
+    {
+      valid=(NF==16)
+      for(i=1;i<=15;i++) {
+        if((i==1 || i==2 || i==6 || i==10 || i>=13) && $i=="-inf") continue
+        if(!finite($i)) valid=0
+      }
+      if(!fraction($3) || !fraction($5) || !fraction($7) || !fraction($9) ||
+         $4<0 || $8<0 || $11<=0 || $12!="1") valid=0
+      if(valid && (!time_consistent($4,$5,$11) || !time_consistent($8,$9,$11))) valid=0
+      profile="INSUFFICIENT_DATA"; reason="Metriche assenti/non valide, layout o copertura insufficienti"
+      if(valid) {
+        mc=covered($4,$5,$11); lc=covered($8,$9,$11)
+        if(mc || lc) {
+          profile="NO_CORRECTION"; reason="Nessun eccesso indipendente confermato"
+          bands=0
+          for(i=13;i<=15;i++) if($i!="-inf") {
+            strength=ramp($i,mb0,mb1); if(strength>bands) bands=strength
+          }
+          a=($1=="-inf"?0:ramp($1,md0,md1)); b=($2=="-inf"?0:ramp($2,mp0,mp1))
+          if(mc && bands && $1!="-inf" && $2!="-inf") {
+            m=cap*(a>b?a:b)*ramp($3,mt0,mt1)*bands
+          }
+          if(lc && $6!="-inf" && $10!="-inf")
+            l=cap*ramp($6,ld0,ld1)*ramp($7,lt0,lt1)*ramp($10,bd0,bd1)
+          requested_m=m; requested_l=l
+          extra=(totalcap-cap)*ramp(l,extra_start,cap)
+          if(m+l>cap) {scale=cap/(m+l); m*=scale; l*=scale}
+          # Prima preserva esattamente i mains allocati nel budget base.
+          # Poi aggiunge solo al LFE, usando la sua evidenza prima del budget.
+          l+=extra
+          # Quantizzazione per difetto: somma stampata mai oltre totalcap.
+          m=int(m*100+0.00000001)/100; l=int(l*100+0.00000001)/100
+          if(m>0 && l>0) {profile="COMBINED"; reason="Eccessi mains e LFE indipendenti; budget condiviso"}
+          else if(m>0) {profile="MAINS_EXCESS"; reason="Bassi mains persistenti/ricorrenti, LFE escluso dalla misura"}
+          else if(l>0) {profile="LFE_DOMINANT"; reason="Predominanza LFE persistente"}
+          reason=reason sprintf("; Mains: copertura %s, eccesso delta/P95 %.1f%%, persistenza %.1f%%, conferma sottobande %.1f%%",
+            (mc?"valida":"insufficiente"),100*(a>b?a:b),100*ramp($3,mt0,mt1),100*bands)
+          reason=reason sprintf("; LFE: copertura %s, dominanza %.1f%%, VERY_HOT %.1f%%, conferma bassi totali %.1f%%",
+            (lc?"valida":"insufficiente"),($6=="-inf"?0:100*ramp($6,ld0,ld1)),
+            100*ramp($7,lt0,lt1),($10=="-inf"?0:100*ramp($10,bd0,bd1)))
+          reason=reason sprintf("; Attenuazioni calcolate prima del budget base: mains %.3f dB, LFE %.3f dB%s",
+            requested_m,requested_l,(scale?"; ridotte proporzionalmente nel budget condiviso":"; nessuna riduzione per budget"))
+          reason=reason sprintf("; Estensione solo LFE: %.3f dB (forza grezza %.3f dB, inizio oltre %.2f dB, massimo extra %.2f dB)",
+            extra,requested_l,extra_start,totalcap-cap)
+        }
+      }
+      printf "%s|%.2f|%.2f|%s|%s\n",profile,(m>0?-m:0),(l>0?-l:0),($1=="-inf"?"N/A":$1),reason
+    }' <<<"$values"
+}
+
+# Solo presentazione: nessun valore formattato torna nel classificatore/cache.
+report_value() {
+  LC_ALL=C awk -v v="$1" -v kind="${2:-db}" 'BEGIN {
+    if(v !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$/) {printf "%s",v; exit}
+    if(kind=="percent") printf "%.2f%%",100*v
+    else if(kind=="duration") {
+      ms=int(v*1000+0.5); h=int(ms/3600000); ms-=h*3600000
+      m=int(ms/60000); ms-=m*60000
+      printf "%02d:%02d:%06.3f",h,m,ms/1000
+    } else printf "%.2f",v
+  }'
+}
+
 is_finite_db() {
   [[ "$1" =~ ^-?[0-9]+([.][0-9]+)?$ ]]
 }
@@ -763,7 +917,7 @@ is_valid_metrics_record() {
   local -a fields
   [[ -n "$record" && "$record" != *$'\n'* && "$record" != *$'\r'* ]] || return 1
   IFS='|' read -r -a fields <<<"$record"
-  [[ ${#fields[@]} -eq 50 ]] || return 1
+  [[ ${#fields[@]} -eq 69 ]] || return 1
   for i in 0 1; do
     [[ -z "${fields[$i]}" ]] || is_finite_db "${fields[$i]}" || return 1
   done
@@ -793,6 +947,24 @@ is_valid_metrics_record() {
          $44>$41*0.5+0.000001 || $44<=($41-1)*0.5) exit 1
     }' <<<"$record" || return 1
 
+  # V2: sette metriche mains + tre sottobande (mains/LFE RMS e delta).
+  for i in {50..68}; do
+    value="${fields[$i]}"
+    [[ "$value" == "-inf" ]] || is_finite_db "$value" || return 1
+  done
+  awk -F'|' -v tol="$ABC_COVERAGE_TOLERANCE" '
+    function fraction(v) {return v>=0 && v<=1}
+    function abs(v) {return v<0?-v:v}
+    # Stessi confronti in campioni e compatibilita temporale di classify_abc.
+    function samples(t) {return int(t*48000+0.5)}
+    function duration_slack(t) {return t ~ /^[0-9]+\.[0-9][0-9][0-9]$/ ? 24 : 0}
+    function time_consistent(s,r,d,n,total,slack) {
+      n=samples(s); total=samples(d); slack=duration_slack(s)
+      return total>0 && n>=0 && n<=total+slack && abs(n-r*total)<=slack+tol*total
+    }
+    {if(!fraction($55) || !fraction($57) || $56<0 ||
+        !time_consistent($56,$57,$44)) exit 1}
+  ' <<<"$record" || return 1
   # I/LRA possono essere vuoti su materiale troppo breve; le metriche di
   # livello (comprese LFE) devono essere numeriche oppure -inf.
   for i in {2..19}; do
@@ -905,22 +1077,78 @@ measure_lfe_windows() {
         if(!have_bin || bin>hi) hi=bin
         have_bin=1
       }
-      if(!active) {printf "-inf|-inf|%s|-inf|-inf|0.000|0.000000|%d|0.000000|0.000000\n",peak,n; exit}
+      if(!active) {printf "-inf|-inf|%s|-inf|-inf|0.000000000|0.000000|%d|0.000000|0.000000\n",peak,n; exit}
       for(b=lo;b<=hi;b++) {cumulative+=hist[b]; if(cumulative >= .95*active) {p95=b/10; break}}
       l=db(lp/active)
       if(mp>0) printf "%.3f|%.1f|%s|%.3f|%.3f",l,p95,peak,db(mp/active),l-db(mp/active)
       else printf "%.3f|%.1f|%s|-inf|-inf",l,p95,peak
-      printf "|%.3f|%.6f|%d",active/48000,active/total,n
+      printf "|%.9f|%.6f|%d",active/48000,active/total,n
       printf "|%.6f|%.6f\n",hot_samples/active,very_hot_samples/active
     }
   ' "$1"
 }
 
+# Tre sottobande sincronizzate con il riferimento a 48 kHz.
+# Output per banda: RMS mains|RMS LFE|delta mains|delta LFE.
+measure_bass_subbands() {
+  # RMS e delta su finestre con riferimento affidabile; energie non coerenti,
+  # non simulazione della pressione acustica o del crossover dell'AVR.
+  LC_ALL=C awk -v gate="$BASS_REFERENCE_GATE_DB" -v relative="$BASS_RELATIVE_GATE_DB" -v win="$LFE_WINDOW_SAMPLES" '
+    function finite(v) {return v ~ /^-?[0-9]+([.][0-9]+)?$/}
+    function db(p) {return 10*log(p)/log(10)}
+    function level(p,w) {return p>0?sprintf("%.9f",db(p/w)):"-inf"}
+    function delta(p,r) {return p>0 && r>0?sprintf("%.9f",db(p/r)):"-inf"}
+    /\[ametadata@(band_low |band_mid |band_high |bass_ref )/ {
+      b=(index($0,"@band_low ")?1:(index($0,"@band_mid ")?2:(index($0,"@band_high ")?3:4)))
+      if($0 ~ /frame:/) {
+        v=$0; sub(/^.*frame:/,"",v); sub(/[[:space:]].*$/,"",v)
+        if(v !~ /^[0-9]+$/ || v+0!=n[b]) {bad=1; next}
+        frame[b]=++n[b]
+      } else if($0 ~ /lavfi.astats.[1-6].RMS_level=/) {
+        key=$0; sub(/^.*lavfi.astats./,"",key); split(key,k,"."); c=k[1]
+        v=$0; sub(/^.*=/,"",v)
+        if(v!="-inf" && !finite(v)) bad=1
+        rms[b,frame[b],c]=v
+      } else if($0 ~ /lavfi.astats.Overall.Number_of_samples=/) {
+        v=$0; sub(/^.*=/,"",v)
+        if(!finite(v) || v+0<=0 || v+0>win+0) bad=1
+        samples[b,frame[b]]=v+0
+      }
+    }
+    END {
+      if(bad || n[4]<=0) exit 1
+      for(b=1;b<=4;b++) if(n[b]!=n[4]) exit 1
+      for(i=1;i<=n[4];i++) {
+        for(b=1;b<=4;b++) {
+          if(samples[b,i]<=0 || samples[b,i]!=samples[4,i]) exit 1
+          for(c=1;c<=6;c++) {
+            if(!((b,i,c) in rms)) exit 1
+            if(rms[b,i,c]!="-inf") {
+              p=10^(rms[b,i,c]/10)
+              if(b==4) {if(c!=4) ref[i]+=p}
+              else if(c==4) lfe[b,i]+=p
+              else mains[b,i]+=p
+            }
+          }
+        }
+        if(ref[i]>0 && (!have_max || db(ref[i])>maximum)) {maximum=db(ref[i]); have_max=1}
+      }
+      threshold=gate
+      if(have_max && maximum-relative>threshold) threshold=maximum-relative
+      for(i=1;i<=n[4];i++) if(ref[i]>0 && db(ref[i])>threshold) {
+        w=samples[4,i]; active+=w; rp+=ref[i]*w
+        for(b=1;b<=3;b++) {mp[b]+=mains[b,i]*w; lp[b]+=lfe[b,i]*w}
+      }
+      for(b=1;b<=3;b++) printf "%s%s|%s|%s|%s",(b==1?"":"|"),level(mp[b],active),level(lp[b],active),delta(mp[b],rp),delta(lp[b],rp)
+      printf "\n"
+    }' "$1"
+}
+
 # Incrocia per indice e campioni i due rami a 48 kHz, senza dipendere
-# dall'ordine delle righe FFmpeg. Nessuna seconda decodifica.
-# Output: bass RMS|reference RMS|delta|P95 delta|persistenza|secondi|frazione attiva
+# dall'ordine delle righe FFmpeg. mains_only=1 esclude LFE.
+# Output: RMS bassi|RMS riferimento|delta|P95|persistenza|secondi|frazione valida.
 measure_bass_windows() {
-  awk -v gate="$BASS_REFERENCE_GATE_DB" -v relative="$BASS_RELATIVE_GATE_DB" -v hot="$BASS_HOT_DB" -v win="$LFE_WINDOW_SAMPLES" '
+  awk -v gate="$BASS_REFERENCE_GATE_DB" -v relative="$BASS_RELATIVE_GATE_DB" -v hot="$BASS_HOT_DB" -v win="$LFE_WINDOW_SAMPLES" -v mains_only="${2:-0}" '
     function finite(v) { return v ~ /^-?[0-9]+([.][0-9]+)?$/ }
     function db(v) { return 10*log(v)/log(10) }
     index($0,"[ametadata@lfe_windows ") || index($0,"[ametadata@bass_ref ") {
@@ -948,7 +1176,7 @@ measure_bass_windows() {
         total+=samples[1,i]
         for(c=1;c<=6;c++) {
           if(!((1,i,c) in rms) || !((2,i,c) in rms)) exit 1
-          if(rms[1,i,c]!="-inf") bass[i]+=(c==4?10:1)*10^(rms[1,i,c]/10)
+          if(rms[1,i,c]!="-inf" && (!mains_only || c!=4)) bass[i]+=(c==4?10:1)*10^(rms[1,i,c]/10)
           if(c!=4 && rms[2,i,c]!="-inf") ref[i]+=10^(rms[2,i,c]/10)
         }
         if(ref[i]>0 && (!have_max || db(ref[i])>maximum)) {maximum=db(ref[i]); have_max=1}
@@ -965,9 +1193,11 @@ measure_bass_windows() {
         if(!have_bin || bin>hi) hi=bin
         have_bin=1
       }
-      if(!active || bp<=0) {printf "-inf|-inf|-inf|-inf|0.000000|%.3f|%.6f\n",active/48000,active/total; exit}
+      if(!active || bp<=0) {printf "-inf|-inf|-inf|-inf|0.000000|%.9f|%.6f\n",active/48000,active/total; exit}
       for(b=lo;b<=hi;b++) {cumulative+=hist[b]; if(cumulative>=.95*active) {p95=b/10; break}}
-      printf "%.3f|%.3f|%.3f|%.1f|%.6f|%.3f|%.6f\n",db(bp/active),db(rp/active),db(bp/rp),p95,persistent/active,active/48000,active/total
+      # Conservare la precisione disponibile per ABC; arrotondare solo nel report.
+      # Sette campi per ciascuna misura totale/mains; cache V2 distinta.
+      printf "%.17f|%.17f|%.17f|%.1f|%.17f|%.9f|%.17f\n",db(bp/active),db(rp/active),db(bp/rp),p95,persistent/active,active/48000,active/total
     }
   ' "$1"
 }
@@ -981,7 +1211,7 @@ measure_bass_windows() {
 #
 # Astats full-band raccoglie anche il peak LFE; il ramo bassi emette solo
 # RMS per-canale e numero di campioni delle finestre.
-# Output: 15 metriche storiche | 10 LFE | 7 bassi | 18 temporali.
+# Output V2: 15 storiche | 10 LFE | 7 bassi | 18 temporali | 7 mains | 12 sottobande.
 # ────────────────────────────────────────────────────────────────────────────────
 # Un solo ramo full-band: otto canali nella stessa frame (FL/FR/FC/LFE/SL/SR/M/S).
 # Statistiche compatte, O(finestre), mai PCM. Percentili nearest-rank pesati,
@@ -1119,13 +1349,16 @@ measure_classifier_metrics() {
   ffmpeg -y -nostdin -hide_banner -nostats -xerror -loglevel info \
     -stats_period "$ANALYZER_PROGRESS_INTERVAL" -progress "$progress_file" \
     "${input_decoder_opts[@]}" -i "$f" \
-    -filter_complex "[0:${stream}]asplit=8[loud_in][full_in][mid_in][side_in][voice_in][bass_in][bass_ref_in][sur_in];\
+    -filter_complex "[0:${stream}]asplit=11[loud_in][full_in][mid_in][side_in][voice_in][bass_in][bass_ref_in][sur_in][band_low_in][band_mid_in][band_high_in];\
 [full_in]astats@full=metadata=0:reset=0:measure_perchannel=RMS_level+Peak_level:measure_overall=none,anullsink;\
 [mid_in]pan=1c|c0=0.5*c4+0.5*c5,astats@mid=metadata=0:reset=0:measure_perchannel=RMS_level:measure_overall=none,anullsink;\
 [side_in]pan=1c|c0=0.5*c4-0.5*c5,astats@side=metadata=0:reset=0:measure_perchannel=RMS_level:measure_overall=none,anullsink;\
 [voice_in]highpass=f=250,lowpass=f=5000,astats@voice=metadata=0:reset=0:measure_perchannel=RMS_level:measure_overall=none,anullsink;\
 [bass_in]aformat=sample_rates=48000:sample_fmts=fltp,highpass=f=20:t=q:w=0.707,lowpass=f=120:t=q:w=0.707,asetnsamples=n=${LFE_WINDOW_SAMPLES}:p=0,astats@bass=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=Number_of_samples,ametadata@lfe_windows=mode=print,anullsink;\
 [bass_ref_in]aformat=sample_rates=48000:sample_fmts=fltp,highpass=f=250,lowpass=f=5000,asetnsamples=n=${LFE_WINDOW_SAMPLES}:p=0,astats@bass_reference=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=Number_of_samples,ametadata@bass_ref=mode=print,anullsink;\
+[band_low_in]aformat=sample_rates=48000:sample_fmts=fltp,highpass=f=20:t=q:w=0.707,lowpass=f=40:t=q:w=0.707,asetnsamples=n=${LFE_WINDOW_SAMPLES}:p=0,astats@band_low=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=Number_of_samples,ametadata@band_low=mode=print,anullsink;\
+[band_mid_in]aformat=sample_rates=48000:sample_fmts=fltp,highpass=f=40:t=q:w=0.707,lowpass=f=80:t=q:w=0.707,asetnsamples=n=${LFE_WINDOW_SAMPLES}:p=0,astats@band_mid=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=Number_of_samples,ametadata@band_mid=mode=print,anullsink;\
+[band_high_in]aformat=sample_rates=48000:sample_fmts=fltp,highpass=f=80:t=q:w=0.707,lowpass=f=120:t=q:w=0.707,asetnsamples=n=${LFE_WINDOW_SAMPLES}:p=0,astats@band_high=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=Number_of_samples,ametadata@band_high=mode=print,anullsink;\
 [sur_in]aformat=sample_rates=48000:sample_fmts=dblp,pan=8c|c0=c0|c1=c1|c2=c2|c3=c3|c4=c4|c5=c5|c6=0.5*c4+0.5*c5|c7=0.5*c4-0.5*c5,asetnsamples=n=${TEMPORAL_WINDOW_SAMPLES}:p=0,astats@surround=metadata=1:reset=1:measure_perchannel=RMS_level+DC_offset:measure_overall=Number_of_samples,ametadata@sur_windows=mode=print,anullsink;\
 [loud_in]ebur128@loudness=peak=sample:framelog=verbose[loud_out]" \
     -map "[loud_out]" -vn -sn -f null - \
@@ -1161,7 +1394,7 @@ measure_classifier_metrics() {
     return 1
   fi
 
-  local lfe_metrics bass_metrics temporal_metrics
+  local lfe_metrics bass_metrics temporal_metrics mains_metrics band_metrics
   lfe_metrics="$(measure_lfe_windows "$log_file")" || {
     measurement_failed "Lettura delle finestre LFE fallita." "$log_file"
     return 1
@@ -1174,8 +1407,14 @@ measure_classifier_metrics() {
     measurement_failed "Lettura delle finestre surround fallita." "$log_file"
     return 1
   }
+  mains_metrics="$(measure_bass_windows "$log_file" 1)" || {
+    measurement_failed "Lettura finestre mains fallita." "$log_file"; return 1;
+  }
+  band_metrics="$(measure_bass_subbands "$log_file")" || {
+    measurement_failed "Lettura sottobande fallita." "$log_file"; return 1;
+  }
   # Evita di copiare tutte le finestre nella variabile e nei parser storici.
-  probe="$(awk '!index($0,"[ametadata@lfe_windows ") && !index($0,"[ametadata@bass_ref ") && !index($0,"[ametadata@sur_windows ")' "$log_file")" || {
+  probe="$(awk '!index($0,"[ametadata@lfe_windows ") && !index($0,"[ametadata@bass_ref ") && !index($0,"[ametadata@sur_windows ") && !index($0,"[ametadata@band_")' "$log_file")" || {
     measurement_failed "Lettura del riepilogo FFmpeg fallita." "$log_file"
     return 1
   }
@@ -1216,7 +1455,7 @@ measure_classifier_metrics() {
   ' <<<"$probe")
 
   # Assegna la variabile locale del chiamante senza una subshell.
-  all_metrics="${i_val:-}|${lra_val:-}|${peak_val:-}|${rms_values}|${lfe_metrics}|${bass_metrics}|${temporal_metrics}"
+  all_metrics="${i_val:-}|${lra_val:-}|${peak_val:-}|${rms_values}|${lfe_metrics}|${bass_metrics}|${temporal_metrics}|${mains_metrics}|${band_metrics}"
 }
 
 # Media energetica in dB di due o tre valori RMS. I valori devono essere finiti.
@@ -1307,6 +1546,9 @@ scan_delta() {
   local lfe_active lfe_p95 lfe_peak lfe_mains lfe_delta lfe_seconds lfe_ratio lfe_windows
   local lfe_hot_p lfe_very_hot_p
   local bass_rms bass_reference bass_delta bass_p95 bass_persistence bass_seconds bass_ratio
+  local mains_rms mains_ref mains_delta mains_p95 mains_persistence mains_seconds mains_ratio
+  local band_low_m band_low_l band_low_md band_low_ld band_mid_m band_mid_l band_mid_md band_mid_ld
+  local band_high_m band_high_l band_high_md band_high_ld
   local activity active_delta p10 p50 p90 active_width correlation high_corr total_windows valid_windows
   local valid_fraction analyzed_seconds active_seconds bilateral_windows bilateral_seconds corr_windows corr_seconds program_db temporal
 
@@ -1340,8 +1582,11 @@ scan_delta() {
     lfe_hot_p lfe_very_hot_p \
     bass_rms bass_reference bass_delta bass_p95 bass_persistence bass_seconds bass_ratio \
     activity active_delta p10 p50 p90 active_width correlation high_corr total_windows valid_windows \
-    valid_fraction analyzed_seconds active_seconds bilateral_windows bilateral_seconds corr_windows corr_seconds program_db <<<"$all_metrics"
-  temporal="$(cut -d'|' -f33- <<<"$all_metrics")"
+    valid_fraction analyzed_seconds active_seconds bilateral_windows bilateral_seconds corr_windows corr_seconds program_db \
+    mains_rms mains_ref mains_delta mains_p95 mains_persistence mains_seconds mains_ratio \
+    band_low_m band_low_l band_low_md band_low_ld band_mid_m band_mid_l band_mid_md band_mid_ld \
+    band_high_m band_high_l band_high_md band_high_ld <<<"$all_metrics"
+  temporal="$(cut -d'|' -f33-50 <<<"$all_metrics")"
 
   # Il sample peak distingue il vero silenzio dal valore sentinella -70 LUFS
   # restituito da ebur128 per una traccia digitalmente vuota.
@@ -1436,7 +1681,23 @@ scan_delta() {
     preset_reason="${preset_reason} (borderline sbilanciamento)"
   fi
 
-  # La cache conserva solo le misure; nessuna correzione LFE/bassi.
+  local abc_safe=0 abc_profile abc_bass abc_lfe abc_mains_delta abc_reason abc_result
+  local abc_batch_bass="0.00" abc_batch_lfe="0.00"
+  if (( forced_preset == 0 )) && [[ "$preset" != "INCONCLUSIVE" ]]; then
+    case "$layout" in "5.1(side)"|"5.1"|"5.1(back)") abc_safe=1 ;; esac
+  fi
+  abc_result=$(classify_abc \
+    "$mains_delta" "$mains_p95" "$mains_persistence" "$mains_seconds" "$mains_ratio" \
+    "$lfe_delta" "$lfe_very_hot_p" "$lfe_seconds" "$lfe_ratio" "$bass_delta" \
+    "$analyzed_seconds" "$abc_safe" "$band_low_md" "$band_mid_md" "$band_high_md") || {
+    warn "Classificazione ABC fallita. Batch non aggiornato."; return 1;
+  }
+  IFS='|' read -r abc_profile abc_bass abc_lfe abc_mains_delta abc_reason <<<"$abc_result"
+  if [[ "$BASS_CONTROL" == "auto" ]]; then
+    abc_batch_bass="$abc_bass"; abc_batch_lfe="$abc_lfe"
+  fi
+
+  # La cache conserva solo le misure; ABC si ricalcola a ogni esecuzione.
   if [[ -n "$cache_file" ]]; then
     store_metrics_cache "$cache_file" "$all_metrics" || warn "Impossibile aggiornare la cache"
   fi
@@ -1465,19 +1726,58 @@ scan_delta() {
   GLOBAL_SELECTION_MODE_VALUES+=("$selection_mode")
   GLOBAL_MEASUREMENT_CONFIDENCE_VALUES+=("$measurement_confidence")
   GLOBAL_TEMPORAL_ASSESSMENT_VALUES+=("$temporal_assessment")
+  GLOBAL_ABC_PROFILE_VALUES+=("$abc_profile")
+  GLOBAL_ABC_BASS_VALUES+=("$abc_batch_bass")
+  GLOBAL_ABC_LFE_VALUES+=("$abc_batch_lfe")
 
   # Display dei risultati per il file, con colori e descrizioni. Se alcune metriche non sono misurabili, le segnalo come N/A. Se il preset è stato forzato, mostro comunque il preset forzato ma con la descrizione che indica la ragione.
   ok "Risultati Classifier per: $f"
   printf '\n'
   info "LFE / BASS ANALYSIS (finestre coincidenti da 0.5 s)"
-  info "LFE 20-120 Hz | Active RMS: $lfe_active dBFS | P95: $lfe_p95 dBFS | Peak full-band: $lfe_peak dBFS"
-  info "Bass mains (somma energie 5 canali): $lfe_mains dBFS | LFE Delta: $lfe_delta dB"
-  info "Attivita LFE: $lfe_seconds s | frazione: $lfe_ratio | finestre totali: $lfe_windows"
-  info "Persistenza diagnostica (frazione attivita LFE): HOT=$lfe_hot_p | VERY_HOT=$lfe_very_hot_p"
+  info "LFE 20-120 Hz | Active RMS: $(report_value "$lfe_active") dBFS | P95: $(report_value "$lfe_p95") dBFS | Peak full-band: $(report_value "$lfe_peak") dBFS"
+  info "Bass mains (somma energie 5 canali): $(report_value "$lfe_mains") dBFS | LFE Delta: $(report_value "$lfe_delta") dB"
+  info "Attivita LFE: $(report_value "$lfe_seconds" duration) | copertura: $(report_value "$lfe_ratio" percent) | finestre totali: $lfe_windows"
+  info "Persistenza diagnostica (sul tempo attivo LFE): HOT=$(report_value "$lfe_hot_p" percent) | VERY_HOT=$(report_value "$lfe_very_hot_p" percent)"
   info "BASS (proxy energetico; LFE +10 dB solo nella misura)"
-  info "Bass RMS: $bass_rms dBFS | riferimento 250-5000 Hz: $bass_reference dBFS"
-  info "Bass Delta: $bass_delta dB | P95 delta: $bass_p95 dB | persistenza: $bass_persistence"
-  info "Finestre valide: $bass_seconds s | frazione: $bass_ratio"
+  local bass_display_rms bass_display_ref bass_display_delta bass_display_p95
+  local bass_display_persistence bass_display_seconds bass_display_ratio
+  IFS='|' read -r bass_display_rms bass_display_ref bass_display_delta bass_display_p95 \
+    bass_display_persistence bass_display_seconds bass_display_ratio <<<"$(LC_ALL=C awk -F'|' '
+      function fmt(v, p) {return v ~ /^-?[0-9]+([.][0-9]+)?$/ ? sprintf("%.*f",p,v) : v}
+      {printf "%s|%s|%s|%s|%s|%s|%s",fmt($1,3),fmt($2,3),fmt($3,3),fmt($4,1),fmt($5*100,2),fmt($6,3),fmt($7,6)}
+      ' <<<"$bass_rms|$bass_reference|$bass_delta|$bass_p95|$bass_persistence|$bass_seconds|$bass_ratio")"
+  info "Bass RMS: $bass_display_rms dBFS | riferimento 250-5000 Hz: $bass_display_ref dBFS"
+  info "Bass Delta: $bass_display_delta dB | P95 delta: $bass_display_p95 dB | persistenza: ${bass_display_persistence}%"
+  info "Finestre valide: $(report_value "$bass_seconds" duration) | copertura: $(report_value "$bass_ratio" percent)"
+  echo ""
+  info "ADAPTIVE BASS CONTROL (ABC)"
+  printf '  Mode: %s\n' "${BASS_CONTROL^^}"
+  if [[ "$abc_mains_delta" == "N/A" ]]; then
+    printf '  Mains Bass Delta: N/A\n'
+  else
+    LC_ALL=C printf '  Mains Bass Delta: %+.2f\n' "$abc_mains_delta"
+  fi
+  info "Bass Delta: $bass_display_delta dB | Bass P95: $bass_display_p95 dB | Bass Persistence: ${bass_display_persistence}%"
+  info "Mains: P95=$(report_value "$mains_p95") dB | persistenza=$(report_value "$mains_persistence" percent) | durata=$(report_value "$mains_seconds" duration) | copertura=$(report_value "$mains_ratio" percent)"
+  info "Sottobande (delta mains/LFE vs riferimento 250-5000 Hz; LFE senza +10 dB):"
+  info "20-40 Hz: $(report_value "$band_low_md") / $(report_value "$band_low_ld") dB | 40-80 Hz: $(report_value "$band_mid_md") / $(report_value "$band_mid_ld") dB | 80-120 Hz: $(report_value "$band_high_md") / $(report_value "$band_high_ld") dB"
+  info "LFE Delta: $(report_value "$lfe_delta") dB | VERY_HOT: $(report_value "$lfe_very_hot_p" percent) | HOT (diagnostica): $(report_value "$lfe_hot_p" percent)"
+  printf '  Limite massimo consentito: %s dB complessivi (mains + LFE); non e il trim calcolato.\n' "$ABC_TOTAL_MAX_TRIM_DB"
+  printf '  Budget base: %s dB; margine aggiuntivo massimo %s dB riservato al solo LFE forte. Mains massimo %s dB.\n' \
+    "$ABC_MAX_TRIM_DB" "$(LC_ALL=C awk -v t="$ABC_TOTAL_MAX_TRIM_DB" -v b="$ABC_MAX_TRIM_DB" 'BEGIN {printf "%.2f",t-b}')" "$ABC_MAX_TRIM_DB"
+  printf '  Bass Profile: %s\n  Recommended Mains Bass Trim: %s dB\n  Recommended LFE Trim: %s dB\n' \
+    "$abc_profile" "$abc_bass" "$abc_lfe"
+  printf '  Applied Mains Bass Trim: 0.00 dB | Applied LFE Trim: 0.00 dB (analisi: audio non elaborato)\n'
+  if [[ "$CREATE_RUN" == "si" ]]; then
+    printf '  Trim previsti nel batch: Mains=%s dB | LFE=%s dB (solo dopo esecuzione; BASS_CONTROL=off forza bypass)\n' \
+      "$abc_batch_bass" "$abc_batch_lfe"
+  else
+    printf '  run=no: comando soltanto suggerito; nessun batch creato/aggiornato, nessuna elaborazione audio.\n'
+  fi
+  printf '  Reason: %s\n' "${abc_reason//; /$'\n    '}"
+  printf '  I fattori percentuali sopra indicano la forza delle curve, non le persistenze misurate.\n'
+  printf '  Nota ABC: le correzioni vengono trasferite dal batch generato.\n'
+  printf '  Uso diretto: il processore non legge analisi/cache; specificare --mains-bass-trim e --lfe-trim (default zero). Il solo vhcf non attiva ABC.\n'
   printf '\n'
   echo -e "  \033[1;33mRMS MAIN: \033[0m  ${rms_main} dBFS  (media energetica FL/FR/FC)"
   echo -e "  \033[1;33mRMS SUR:  \033[0m  ${rms_sur} dBFS  (media energetica SL/SR)"
@@ -1498,14 +1798,14 @@ scan_delta() {
   printf '\n'
   info "TEMPORAL SURROUND ANALYSIS (full-band; finestre sincronizzate da 500 ms)"
   printf '  Surround Activity: %s%%\n' "$(awk -v r="$activity" 'BEGIN {printf "%.2f",r*100}')"
-  printf '  Active DeltaSur: %s dB\n' "$active_delta"
+  printf '  Active DeltaSur: %s dB\n' "$(report_value "$active_delta")"
   printf '  DeltaSur P10/P50/P90: %s / %s / %s dB\n' "$p10" "$p50" "$p90"
-  printf '  Active Width: %s dB\n' "$active_width"
-  printf '  Surround Correlation: %s\n' "$correlation"
+  printf '  Active Width: %s dB\n' "$(report_value "$active_width")"
+  printf '  Surround Correlation: %s\n' "$(report_value "$correlation")"
   printf '  High Correlation Persistence: %s\n' "$(awk -v r="$high_corr" 'BEGIN {if(r=="N/A") print r; else printf "%.2f%%",r*100}')"
-  printf '  Valid Windows: %s (%s%%; %s s)\n' "$valid_windows" "$(awk -v r="$valid_fraction" 'BEGIN {printf "%.2f",r*100}')" "$active_seconds"
-  printf '  Total Windows: %s | Analyzed Duration: %s s\n' "$total_windows" "$analyzed_seconds"
-  printf '  Bilateral Windows: %s (%s s) | Correlation Windows: %s (%s s)\n' "$bilateral_windows" "$bilateral_seconds" "$corr_windows" "$corr_seconds"
+  printf '  Valid Windows: %s (%s; %s)\n' "$valid_windows" "$(report_value "$valid_fraction" percent)" "$(report_value "$active_seconds" duration)"
+  printf '  Total Windows: %s | Analyzed Duration: %s\n' "$total_windows" "$(report_value "$analyzed_seconds" duration)"
+  printf '  Bilateral Windows: %s (%s) | Correlation Windows: %s (%s)\n' "$bilateral_windows" "$(report_value "$bilateral_seconds" duration)" "$corr_windows" "$(report_value "$corr_seconds" duration)"
   printf '\n'
   info "CLASSIFIER"
   echo -e "  Preset: ${p_color}${preset}\033[0m"
@@ -1535,6 +1835,18 @@ scan_delta() {
   fi
   if [[ "$preset" == "INCONCLUSIVE" ]]; then
     printf '  %b Processing automatico escluso.\n' "$C_WARN"
+  fi
+  # Stesso preset/trim per-file del batch, senza eseguire il comando suggerito.
+  # %q protegge percorsi e nomi speciali; -- protegge i nomi che iniziano con -.
+  if (( abc_safe == 1 )); then
+    local manual_processor
+    manual_processor="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/aegis_sonar_wide_aura_voice_psycho.sh"
+    printf '  Comando manuale suggerito (Bash, dalla directory corrente; motore da HEIGHT_ENGINE, default legacy):\n'
+    printf '  BASS_CONTROL=%q bash %q %q %q %q %q --mains-bass-trim %q --lfe-trim %q -- %q\n' \
+      "$BASS_CONTROL" "$manual_processor" "$BATCH_CODEC" "$BATCH_KEEP" "$BATCH_BITRATE" "${preset,,}" \
+      "$abc_batch_bass" "$abc_batch_lfe" "$f"
+  else
+    printf '  Comando manuale non suggerito: safety/layout o preset non confermati.\n'
   fi
   echo ""
   # Le metriche restano nel report, ma il ciclo principale impedisce il batch.
@@ -1686,8 +1998,11 @@ if [[ "${#GLOBAL_METRIC_VALUES[@]}" -gt 0 ]]; then
       echo "# Metrica: DeltaSur + DeltaFC + VoiceDelta + VoiceMask + Balance + Width | preset sempre per-file"
       echo '# Temporal fields: Activity|ActiveDeltaSur|P10|P50|P90|ActiveWidth|Correlation|HighCorrelationPersistence|TotalWindows|ValidWindows|ValidFraction|AnalyzedSeconds|ValidSeconds|BilateralWindows|BilateralSeconds|CorrelationWindows|CorrelationSeconds|ProgramDB'
       echo '#'
-      echo '# Modifica le variabili sotto se necessario, poi lancia:'
-      echo "#   ./${BATCH_FILE}"
+      echo "# L'analisi ha generato questo batch senza avviare il processing."
+      echo '# Modifica le variabili sotto se necessario, poi scegli il motore:'
+      echo "#   bash ./${BATCH_FILE} legacy  # Trattamento classico"
+      echo "#   bash ./${BATCH_FILE} vhcf  # SONAR 50/50, AEGIS 70/30 (diretto/FIR)"
+      echo "#   bash ./${BATCH_FILE}       # Eredita HEIGHT_ENGINE; default legacy"
       echo '#'
       echo ''
       echo '# ── CONFIGURAZIONE (modifica qui) ──'
@@ -1696,17 +2011,47 @@ if [[ "${#GLOBAL_METRIC_VALUES[@]}" -gt 0 ]]; then
       echo "BITRATE=\"${BATCH_BITRATE}\"      # es. 448k, 640k, 768k"
       printf 'DEFAULT_PROCESSOR=%q\n' "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/aegis_sonar_wide_aura_voice_psycho.sh"
       echo 'PROC="${PROC:-$DEFAULT_PROCESSOR}"'
+      printf 'export BASS_CONTROL="${BASS_CONTROL-%s}"\n' "$BASS_CONTROL"
+      echo 'case "$BASS_CONTROL" in auto|off) ;; *) echo "BASS_CONTROL non valido: usare auto o off" >&2; exit 1 ;; esac'
+      echo '# Motore SONAR/AEGIS opzionale in coda: legacy | vhcf; prevale sull ambiente.'
+      echo '# VHCF: AEGIS 70/30, SONAR 50/50; WIDE, AURA e VOICEITA invariati.'
+      echo '# Pesi fissi sperimentali di ampiezza, non percentuali di altezza percepita.'
+      echo 'if (( $# > 1 )); then echo "Uso: bash run_processing.sh [legacy|vhcf]" >&2; exit 1; fi'
+      echo 'if (( $# == 1 )); then'
+      echo '  case "$1" in'
+      echo '    legacy|vhcf) export HEIGHT_ENGINE="$1" ;;'
+      echo '    *) echo "HEIGHT_ENGINE non valido: usare legacy o vhcf" >&2; exit 1 ;;'
+      echo '  esac'
+      echo 'fi'
       echo ''
+      cat <<'BATCH_OVERWRITE'
+# La scelta "tutti" e' condivisa tra i processori di questo solo batch.
+BATCH_OVERWRITE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/clearvoice-overwrite.XXXXXX") || {
+  echo "Impossibile inizializzare lo stato di sovrascrittura del batch." >&2
+  exit 1
+}
+export CLEARVOICE_BATCH_OVERWRITE_FILE="$BATCH_OVERWRITE_DIR/all"
+cleanup_batch_overwrite() {
+  rm -f -- "$BATCH_OVERWRITE_DIR/all"
+  rmdir -- "$BATCH_OVERWRITE_DIR"
+}
+trap cleanup_batch_overwrite EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+BATCH_OVERWRITE
       echo '# ── COMANDI ──'
       echo 'BATCH_FAILURES=0'
-      echo "# Preset per-file; misure LFE/bassi solo diagnostiche. Volume di ascolto sull'AVR."
+      echo "# Preset e trim ABC individuali; BASS_CONTROL=off disattiva i trim anche in questo batch."
       echo "# VOICEITA e' un preset manuale: non selezionato o generato da audio_analyzer."
   
       # Per ogni file genero un comando usando sempre il preset raffinato per-file. Escludo gli output già processati.
       for (( i=0; i<CNT; i++ )); do
         case "${GLOBAL_METRIC_PATHS[$i]}" in
           *_AC3_Aegis.mkv|*_AC3_Sonar.mkv|*_AC3_Wide.mkv|*_AC3_Aura.mkv|*_AC3_Voice.mkv|*_AC3_Voiceita.mkv|\
-          *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv)
+          *_EAC3_Aegis.mkv|*_EAC3_Sonar.mkv|*_EAC3_Wide.mkv|*_EAC3_Aura.mkv|*_EAC3_Voice.mkv|*_EAC3_Voiceita.mkv|\
+          *_AC3_Sonar_VHCF.mkv|*_EAC3_Sonar_VHCF.mkv|*_AC3_Aegis_VHCF.mkv|*_EAC3_Aegis_VHCF.mkv|\
+          *_AC3_Sonar_NoHeight.mkv|*_EAC3_Sonar_NoHeight.mkv)
             continue
             ;;
         esac
@@ -1744,8 +2089,10 @@ if [[ "${#GLOBAL_METRIC_VALUES[@]}" -gt 0 ]]; then
         printf '# TemporalAssessment=%s\n' "${GLOBAL_TEMPORAL_ASSESSMENT_VALUES[$i]}"
   
         # Il commento conserva metriche, confidenza, alternativa e prova Atmos.
-        printf '"$PROC" "$CODEC" "$KEEP" "$BITRATE" %s -- %s || BATCH_FAILURES=$((BATCH_FAILURES + 1))  # OutputAudio=5.1(side) Atmos=%s (%s) MeasuredPreset=%s | DeltaSur=%s dB | DeltaFC=%s dB | VoiceDelta=%s dB | VoiceMask=%s dB | Balance=%s dB | Width=%s dB | conf=%s alt=%s | I=%s LUFS LRA=%s LU\n' \
-          "$file_preset_lower" "$escaped_path" "$file_atmos_status" "$file_source_evidence" \
+        printf '# ABC V2 Profile=%s | MainsBassTrim=%s dB | LFETrim=%s dB\n' \
+          "${GLOBAL_ABC_PROFILE_VALUES[$i]}" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}"
+        printf '"$PROC" "$CODEC" "$KEEP" "$BITRATE" %s --mains-bass-trim %s --lfe-trim %s -- %s || BATCH_FAILURES=$((BATCH_FAILURES + 1))  # OutputAudio=5.1(side) Atmos=%s (%s) MeasuredPreset=%s | DeltaSur=%s dB | DeltaFC=%s dB | VoiceDelta=%s dB | VoiceMask=%s dB | Balance=%s dB | Width=%s dB | conf=%s alt=%s | I=%s LUFS LRA=%s LU\n' \
+          "$file_preset_lower" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}" "$escaped_path" "$file_atmos_status" "$file_source_evidence" \
           "$file_measured_preset" "${GLOBAL_METRIC_VALUES[$i]}" \
           "$file_delta_fc" "$file_delta_voice" "$file_voice_mask" "$file_balance" "$file_width" "$file_confidence" "$file_alternative" \
           "$file_loudness" "$file_lra"
@@ -1753,10 +2100,10 @@ if [[ "${#GLOBAL_METRIC_VALUES[@]}" -gt 0 ]]; then
   
       echo ''
       echo 'if (( BATCH_FAILURES > 0 )); then'
-      echo '  echo "Batch completato con errori: FALLITI=$BATCH_FAILURES" >&2'
+      echo '  printf "\n\033[1;31m[ERROR] Batch completato con errori: elaborazioni fallite=%s\033[0m\n\n" "$BATCH_FAILURES" >&2'
       echo '  exit 1'
       echo 'fi'
-      echo 'echo "Batch completato senza errori."'
+      echo 'printf "\n\033[1;32m[OK] Batch completato senza errori.\033[0m\n\n"'
     ) > "$BATCH_TMP"
     BATCH_RC=$?
     if (( BATCH_RC != 0 )) || ! chmod +x "$BATCH_TMP" || ! mv -fT -- "$BATCH_TMP" "$BATCH_FILE"; then

@@ -1,0 +1,440 @@
+{
+  "name": "ClearVoice VHCF",
+  "version": "0.1.0",
+  "status": "experimental",
+  "dataset": "SADIE II",
+  "sample_rate": 48000,
+  "fir_taps": 512,
+  "phase": "minimum",
+  "azimuths": [
+    110.0,
+    250.0
+  ],
+  "reference_elevation": 0,
+  "max_correction_db": 6.0,
+  "smoothing_octaves": 0.16666666666666666,
+  "numpy_version": "2.5.5",
+  "scipy_version": "1.18.1",
+  "h5py_version": "3.16.0",
+  "sources": {
+    "D1": {
+      "filename": "D1_48K_24bit_256tap_FIR_SOFA.sofa",
+      "sha256": "9af7cb19531e52fb7ae8ec92621e6ab62b1d5fe584b3742be36699a0ddb0ccd4",
+      "positions": [
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            60.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            60.0,
+            1.2
+          ]
+        }
+      ]
+    },
+    "D2": {
+      "filename": "D2_48K_24bit_256tap_FIR_SOFA.sofa",
+      "sha256": "bb4f3d4126e686f438c4dcd8c11541e62393c0d90db1da6f17d1dd13d01c8ef7",
+      "positions": [
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            60.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            60.0,
+            1.2
+          ]
+        }
+      ]
+    },
+    "H3": {
+      "filename": "H3_48K_24bit_256tap_FIR_SOFA.sofa",
+      "sha256": "55a4c119a89f1eb35799d0f23a1ef2cf4676042beff9386d84c74a767806d24e",
+      "positions": [
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            60.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            60.0,
+            1.2
+          ]
+        }
+      ]
+    },
+    "H4": {
+      "filename": "H4_48K_24bit_256tap_FIR_SOFA.sofa",
+      "sha256": "971cf51703eea1ffa24819130f77de45e64b25213be67d4ca19c80cf80a99b69",
+      "positions": [
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            60.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            60.0,
+            1.2
+          ]
+        }
+      ]
+    },
+    "H5": {
+      "filename": "H5_48K_24bit_256tap_FIR_SOFA.sofa",
+      "sha256": "9505d17ab92fbb9af3904ba7b3e0166a10820cfb556b3c9e99a15cf619baa634",
+      "positions": [
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            30.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            45.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            110.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            110.0,
+            60.0,
+            1.2
+          ]
+        },
+        {
+          "reference": [
+            250.0,
+            0.0,
+            1.2
+          ],
+          "target": [
+            250.0,
+            60.0,
+            1.2
+          ]
+        }
+      ]
+    }
+  },
+  "filters": {
+    "vhcf_surround_30deg.wav": {
+      "elevation": 30,
+      "sha256": "acdfbfab46fc50b151e45b94a6a4c2fcf86a6816178885f8ee0d2cfa754b8056",
+      "min_db": -6.000340461730957,
+      "max_db": 6.002552032470703,
+      "max_design_error_db": 0.24329853057861328,
+      "peak_coefficient": 0.9924019575119019,
+      "dc_gain": 0.9999984502792358
+    },
+    "vhcf_surround_45deg.wav": {
+      "elevation": 45,
+      "sha256": "7f33b28036bdc062248dcdfcb4fbe9d069efd699c17469fed7d0045e51ae21f1",
+      "min_db": -4.246636390686035,
+      "max_db": 6.001778602600098,
+      "max_design_error_db": 0.18020153045654297,
+      "peak_coefficient": 1.040867805480957,
+      "dc_gain": 0.9999982714653015
+    },
+    "vhcf_surround_60deg.wav": {
+      "elevation": 60,
+      "sha256": "a84e4752d00b15465abf8b406bc205247c0690d620ed79d18569858e20dfd30d",
+      "min_db": -2.8849592208862305,
+      "max_db": 6.001972198486328,
+      "max_design_error_db": 0.18646453118687578,
+      "peak_coefficient": 1.145662546157837,
+      "dc_gain": 0.9999993443489075
+    }
+  }
+}

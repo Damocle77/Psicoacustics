@@ -4,7 +4,7 @@
 
 [Italiano](README.md) | [**English**](README.en.md)
 
-# 🎧 Psychoacoustic Suite - November 2026 (Stable)
+# 🎧 Psychoacoustic Suite - December 2026 (Stable)
 
 A suite of **Bash, AWK and FFmpeg** scripts for analyzing, correcting and transforming stereo, 5.1 and EAC3 Atmos/JOC audio offline, with repeatable and controlled processing.
 
@@ -21,6 +21,8 @@ A suite of **Bash, AWK and FFmpeg** scripts for analyzing, correcting and transf
 - [Quick start](#quick-start-manual-commands)
 - [1. Analyzer: 5.1 analysis and classification](#1-audio_analyzer_psychosh)
 - [2. Aegis / Sonar / Wide / Aura / Voiceita: 5.1 processing](#2-aegis_sonar_wide_aura_voice_psychosh)
+- [Adaptive Bass Control](#adaptive-bass-control-abc)
+- [VHCF: scientific foundations and validation](#vhcf-scientific-foundations-and-validation)
 - [3. Stereo → 5.1 upmix](#3-stereo251_upmix_psychosh)
 - [4. ASMR / VR: headphone processing](#4-asmr_vr_intimate_psychosh)
 - [5. Atmos: EAC3 5.1 preparation](#5-atmos_to_51_dynaudnorm_psichosh)
@@ -33,6 +35,8 @@ A suite of **Bash, AWK and FFmpeg** scripts for analyzing, correcting and transf
 
 The approach is simple: **measure first, process second**. The analyzer measures the full-band scene, vocal prominence, masking, surround width and temporal surround behavior, then chooses a preset for each file and can generate a repeatable batch. The other scripts handle stereo upmixing, optional Atmos/EAC3 preparation and headphone processing.
 
+The architecture separates four responsibilities: the **analyzer** is an adaptive heuristic classifier based on signal metrics; **VHCF** applies a deterministic treatment of spectral elevation cues derived from real HRTF measurements; **ABC** selects adaptive but static per-file attenuation of bass energy excess; the **DSP processor** reproducibly applies the selected treatments. The system does not recognize sound objects, use artificial intelligence for spatial rendering or reconstruct Atmos objects.
+
 The 5.1 tuning targets a domestic system with front, center and compact surround speakers all configured as **Small**, a single AVR crossover around **110 Hz**, one or two active subwoofers managed by the AVR, moderate or low listening levels, and a focus on speech intelligibility, especially Italian dialogue.
 
 The 5.1 pipeline disables **Dolby metadata DRC** when decoding AC3/EAC3. The Atmos preparer, analyzer and Aegis/Sonar/Wide/Aura/Voiceita processor place the input option `-drc_scale:<stream_index> 0` before `-i` in the FFmpeg command. It applies to the selected stream; other codecs retain their own decoding behavior. AVR DRC is independent and cannot undo compression already baked into a previous render. Original tracks retained through stream copy keep their original data and metadata.
@@ -40,6 +44,16 @@ The 5.1 pipeline disables **Dolby metadata DRC** when decoding AC3/EAC3. The Atm
 Reference system: **Yamaha RX-V4A**, **Harman Kardon 3-way** front speakers, **JBL SCS200** center/surround speakers, **2× Kenwood ST40** subwoofers, AVR bass management at **110 Hz**.
 
 The floorstanding front speakers are also configured as **Small**. Their main benefits are dynamic capacity and mid/high-frequency reproduction; content below the crossover is handled by the AVR's bass management.
+
+For a quick reading, start with the commands and choose a workflow for the source. The following chapters retain parameters, formulas and technical limitations.
+
+| Goal | Where to read |
+|---|---|
+| Start a conversion | [Quick start](#quick-start-manual-commands) and [workflows](#suggested-workflows) |
+| Understand preset selection | [Analyzer](#1-audio_analyzer_psychosh), metrics and priorities |
+| Compare legacy and VHCF | [Height engines](#height-engines) |
+| Explore FIRs and experimental evidence | [VHCF foundations](#vhcf-scientific-foundations-and-validation) |
+| Check outputs or errors | [Checks](#post-processing-checks) and [troubleshooting](#troubleshooting) |
 
 ## Processing pipeline
 
@@ -89,6 +103,8 @@ The audio scripts do not require Python.
 
 The suite is developed and verified with **FFmpeg/ffprobe 8.1.2**. Releases above major version 8 (`9.x` and later) require renewed validation: `astats`/`ebur128` text output, filter options and channel-layout semantics may change. FFmpeg 7.x and earlier are also outside the supported scope. Use `ffmpeg` and `ffprobe` from the same build.
 
+For the November 27, 2026 consolidation, only **FFmpeg/ffprobe 9.0.2 full_build from gyan.dev on Windows** is available: the existing analyzer, batch, main processor and AFIR tests were run on this build. This does not validate the entire suite with FFmpeg 9.x. The historical 8.1.2 reference was not rechecked because that build is unavailable; declared support remains FFmpeg 8.x.
+
 The upmixer requires `resampler=soxr` and checks SOXR at startup, without an automatic fallback. The ASMR script checks `bs2b` and exits with an explicit error if it is unavailable.
 
 Useful checks:
@@ -118,7 +134,24 @@ chmod +x *.sh
 
 If downloading a ZIP, extract it completely before running the scripts.
 
-The active distribution consists of the five main `.sh` scripts and documentation in the repository root. The `.rar` archives are older snapshots: they are not updated with the active files and should not be extracted over them without comparison.
+The active distribution consists of the five main `.sh` scripts, documentation in the repository root, and the `filters` folder required by the optional VHCF engine. The `.rar` archives are older snapshots: they are not updated with the active files and should not be extracted over them without comparison.
+
+**If you copy the scripts into the folder containing your media and want to use VHCF, also copy the entire `filters` folder beside `aegis_sonar_wide_aura_voice_psycho.sh`, preserving filenames and subfolders.** Example:
+
+```text
+media_folder/
+├── audio_analyzer_psycho.sh
+├── aegis_sonar_wide_aura_voice_psycho.sh
+├── film.mkv
+└── filters/
+    └── vhcf/
+        ├── vhcf_surround_45deg.wav
+        ├── LICENSE-SADIE.txt
+        ├── NOTICE-SADIE.txt
+        └── ... (other distributed files)
+```
+
+The required path is `filters/vhcf/vhcf_surround_45deg.wav` **relative to the processor's folder**, including when launched through `run_processing.sh`. Keep the license and attribution files in the copy. If you leave the scripts in their original folder and pass the media paths, `filters` stays beside the processor: you do not need a copy beside each film. The `legacy` engine and WIDE/AURA/VOICEITA presets do not require these FIRs. If the FIR is missing, SONAR/AEGIS with `vhcf` stops before processing.
 
 Run the commands in this guide in Bash (Git Bash, MSYS2 or WSL on Windows). For example, `cd /e/Download` in Git Bash opens `E:\Download`. Use `bash script_name.sh` or `./script_name.sh`, and quote paths containing spaces.
 
@@ -136,7 +169,7 @@ done
 
 | Script | Purpose |
 |---|---|
-| <img src="docs/script-labels/audio_analyzer_psycho.sh.svg" alt="audio_analyzer_psycho.sh" height="20"> | Audio-metric 5.1 classifier; diagnostic loudness and LFE/bass measurements, optional batch generation |
+| <img src="docs/script-labels/audio_analyzer_psycho.sh.svg" alt="audio_analyzer_psycho.sh" height="20"> | Audio-metric 5.1 classifier; loudness and LFE/bass diagnostics, per-file ABC, optional batch generation |
 | <img src="docs/script-labels/aegis_sonar_wide_aura_voice_psycho.sh.svg" alt="aegis_sonar_wide_aura_voice_psycho.sh" height="20"> | Existing-5.1 processor with `aegis`, `sonar`, `wide`, `aura` and `voiceita`; preserved voice EQ and psychoacoustics, no automatic common gain or Atmos compensation |
 | <img src="docs/script-labels/stereo251_upmix_psycho.sh.svg" alt="stereo251_upmix_psycho.sh" height="20"> | Stereo → 5.1 upmix: L−R matrix, center assist, adaptive rear bed in `to51`, minimal LFE, verified output and a music-oriented `quad` preset |
 | <img src="docs/script-labels/asmr_vr_intimate_psycho.sh.svg" alt="asmr_vr_intimate_psycho.sh" height="20"> | Stereo headphone/ASMR/VR processing with BS2B, optional ITD, post-DSP loudnorm, LFO and verified output |
@@ -177,7 +210,7 @@ Process all compatible files in the current folder:
 ./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k sonar ""
 ```
 
-The increased vertical contribution is the default for SONAR and AEGIS. Atmos detection is informational only. LFE/bass measurements remain diagnostic in both direct use and generated batches.
+The default engine for SONAR and AEGIS is `legacy`. To use VHCF, append `vhcf` after the filename or run the batch with `bash ./run_processing.sh vhcf`: AEGIS uses 70% direct / 30% FIR, SONAR 50% / 50%. Atmos detection is informational only. LFE/bass measurements feed ABC in generated batches; direct use requires explicit trims.
 
 ---
 
@@ -220,6 +253,10 @@ VoiceMask  = RMS 250-5000 Hz(SL/SR) - RMS 250-5000 Hz(FC)
 - optional `run_processing.sh` through `run=si|no`;
 - console colors for the selected preset and alternatives: SONAR red, AEGIS orange, WIDE green, AURA purple/magenta.
 
+Already processed AC3/EAC3 outputs, including `_Sonar_VHCF.mkv` and `_Aegis_VHCF.mkv`, are excluded both from analyzer collection and from batch commands to prevent cumulative processing. Processed track titles include, for example, `EAC3 5.1 SONAR VHCF` or `AC3 5.1 AEGIS VHCF`. The title suffix is added only when SONAR/AEGIS actually uses VHCF; legacy, WIDE, AURA, VOICEITA and original-track titles retain their previous behavior.
+
+The same exclusion protects the processor's current-folder scan and `--files`, including historical `_AC3_Sonar_NoHeight.mkv` and `_EAC3_Sonar_NoHeight.mkv` names; NoHeight is not a selectable engine. An explicit single-file processor command still permits intentional processing. The analyzer excludes these outputs even as single files. Collected extensions remain different: the analyzer also includes AVI, MKA, WAV and FLAC; the processor scans MKV, MP4, M2TS (also uppercase), lowercase AC3 and EAC3. For other already readable inputs, use an explicit file or `--files`; the processor does not accept a directory path as input, but `""` processes the current folder.
+
 ## Syntax
 
 ```bash
@@ -241,13 +278,74 @@ The legacy order `<file|directory|""> [codec] [keep] [bitrate] [run]` is also ac
 
 ## LFE and bass diagnostics
 
-LFE and bass measurements are informational. The analyzer selects a preset and generates batch commands without static LFE gain or a 100 Hz bass shelf.
+LFE and bass measurements feed diagnostics and Adaptive Bass Control, described below.
 
 The same full-track decode measures **20–120 Hz** energy in synchronized **0.5-second windows**. LFE diagnostics include active RMS, P95, full-band sample peak, the summed bass energy of the five mains, their delta, active duration and persistence above the descriptive −6/−2 dB delta thresholds.
 
-Overall bass diagnostics compare the five mains' bass energy plus LFE energy weighted by 10 (+10 dB only in the measurement) with the five mains' **250–5000 Hz** energy. The report shows RMS, delta, P95, persistence above +6 dB and valid duration. These energy estimates do not model phase, AVR crossover, calibration or room acoustics and do not modify the published audio.
+Overall bass diagnostics compare the five mains' bass energy plus LFE energy weighted by 10 (+10 dB only in the measurement) with the five mains' **250–5000 Hz** energy. The report shows RMS, delta, P95, persistence above +6 dB and valid duration. These energy estimates do not model phase, AVR crossover, calibration or room acoustics; ABC may apply only the conservative attenuation described below.
 
-The cache stores validated metrics, including temporal surround statistics; preset decisions are recalculated on every run. Cleaning up internal names changes the cache key: the first analysis is recalculated, then subsequent runs reuse it. Existing cache files remain on disk. Regenerate existing `run_processing.sh` files with `run=si` before using the updated processor: older batches may contain removed options.
+The cache stores validated metrics, including temporal surround statistics; preset decisions are recalculated on every run. Timing precision consolidation preserves the V2 cache key and schema: valid V2 caches remain reusable. Existing cache files remain on disk.
+
+## Adaptive Bass Control (ABC)
+
+ABC selects static attenuation per file, without compression, scene-varying gain or loudness normalization. Measurements are energy proxies, not a model of room acoustics, phase, AVR crossover or YPAO.
+
+One decode collects synchronized 500 ms windows for overall bass, the five mains alone (FL/FR/FC/SL/SR), and **20-40, 40-80 and 80-120 Hz** subbands. Subbands use second-order Butterworth HPF/LPF filters: they overlap and do not form a brick-wall partition. The reference is five-main energy at 250-5000 Hz, with absolute and relative gating. Subband deltas are relative to that reference, not LFE/mains ratios. LFE +10 dB is confined to the overall bass proxy; LFE subbands are reported without that weighting.
+
+**Independent decisions:** mains trim uses measurements excluding LFE. LFE trim uses LFE Delta (LFE/main bass), VERY_HOT and overall Bass Delta. Strong LFE alone cannot trigger mains correction. BRI is no longer used.
+
+The continuous function `S(x;a,b)` is 0 below `a`, 1 above `b`, and `t*t*(3-2*t)` between them, where `t=(x-a)/(b-a)`:
+
+```text
+m = 1.5 * max(S(MainsDelta;4,10), S(MainsP95;14,20))
+        * S(MainsPersistence;0.15,0.45)
+        * max_subbands S(MainsBandDelta;0,4)
+l = 1.5 * S(LfeDelta;0,6) * S(VeryHot;0.50,0.90) * S(TotalBassDelta;6,10)
+extra_LFE = 1.0 * S(l;1.25,1.50)   # use l before budget allocation
+if m+l > 1.5: scale m and l proportionally into the 1.5 base budget
+l = l + extra_LFE                 # after base allocation only
+```
+
+Mains persistence is the fraction of valid time with delta above +6 dB. Each branch requires at least **10 seconds** and **5%** of analyzed duration in its own reliable windows. The shared base budget remains **1.50 dB**, with the same proportional allocation: the LFE extension does not change the already allocated mains trims. After allocation, only LFE receives an extra **0 to 1.00 dB**, based on its raw strength before budgeting: zero through 1.25 dB, rising by smoothstep to 1.50 dB. Magnitudes are rounded down to 0.01 dB and applied with a negative sign: no boost, summed attenuation never exceeds **2.50 dB**. Analyzer `ABC_*` constants centralize this empirical tuning, which requires listening evaluation.
+
+**LFE tuning on 3 December 2026:** `ABC_TOTAL_DELTA_FULL=10.0` retains the energy confirmation introduced in place of 12.0. The selective LFE margin increases from 0.50 to 1.00 dB: `ABC_MAX_TRIM_DB=1.50` for the base budget, `ABC_TOTAL_MAX_TRIM_DB=2.50` for the total, and `ABC_LFE_EXTRA_START=1.25`. In the numeric fixture with LFE Delta +5.788 dB, VERY_HOT 89.5231% and Bass Delta +9.937 dB, LFE trim is **−2.49 dB** (previously −1.99 with a 0.50 dB margin); mains without independent excess remain at **0.00 dB**. Cases with raw LFE strength up to 1.25 dB are unchanged from the 10.0 curve. In combined cases too, the extension changes only LFE and preserves the already allocated mains trim. At saturation: LFE only 0.00/−2.50 dB, mains only −1.50/0.00 dB, combined −0.75/−1.75 dB (mains/LFE). No titles or new measurements are used. Valid V2 caches remain reusable; regenerate batches to update saved trims.
+
+The report shows persistence/coverage as percentages, subbands to two decimal places and durations as `hh:mm:ss.sss`; cache and calculations retain internal precision. It distinguishes the **maximum allowed 2.50 dB** from calculated trims, shows the 1.50 dB base budget, explains coverage and curve factors, and reports proportional allocation and the calculated LFE extension. Factor percentages describe curve strength, not measured persistence.
+
+For each safe preset it prints a **copyable manual Bash command**, with a quoted processor path, per-file preset, both explicit trims and `--` before the filename. The command uses the analysis auto/off mode and inherits `HEIGHT_ENGINE` (default legacy); prepend `HEIGHT_ENGINE=vhcf` for VHCF. The `vhcf` argument alone does not enable ABC. With `run=no` the command is only a suggestion: no batch is created or updated and no audio is processed. No command is suggested when safety, layout or preset are unconfirmed.
+
+| Profile | Result |
+|---|---|
+| MAINS_EXCESS | Shelf on the five mains only |
+| LFE_DOMINANT | LFE-only attenuation |
+| COMBINED | Both, within the shared budget |
+| NO_CORRECTION | No trim after quantization |
+| INSUFFICIENT_DATA | Invalid metrics/layout/safety or insufficient coverage |
+
+Existing safety gates and classifier INCONCLUSIVE exclusion remain active. Missing LFE does not prevent a mains decision when its measurements are reliable. Recommendations are recalculated on cache HIT; `off` still displays them but writes zero trims to the batch.
+
+**Migration from V1:** V2 uses a distinct cache key/schema and **69 fields**, retaining historical metrics in the first 50. Pre-V2 caches remain on disk but require a complete new analysis. Regenerate `run_processing.sh` for V2 recommendations and `--mains-bass-trim`; previous V1 measurements cannot predict V2 trims.
+
+**V2 timing precision:** new LFE and bass/mains durations are saved to 9 decimal places. ABC comparisons and mains coverage validation reconstruct integer sample counts at 48 kHz, including from 6-decimal surround durations. Existing V2 caches remain compatible: historical 3-decimal durations allow their maximum rounding error of 24 samples; the fraction tolerance remains 0.000002. The timing fix does not change schema or tuning; the later LFE tuning described above retains the same cache. See [ABC_V2_VALIDATION.md](tests/ABC_V2_VALIDATION.md) for reproduction, cause and regression results.
+
+```bash
+BASS_CONTROL=auto ./audio_analyzer_psycho.sh eac3 no 768k si "film.mkv"
+bash ./run_processing.sh vhcf
+
+# Direct use: the processor receives explicit trims, not cached measurements
+./aegis_sonar_wide_aura_voice_psycho.sh eac3 no 768k aegis \
+  --mains-bass-trim -0.75 --lfe-trim -0.75 -- "film.mkv"
+
+# Bypass ABC corrections
+BASS_CONTROL=off bash ./run_processing.sh vhcf
+```
+
+**Compatibility:** `--bass-trim` preserves the historical six-channel shelf, so existing batches remain functional. It is mutually exclusive with `--mains-bass-trim`, including in `off`. Mains and historical shelves accept −1.50 to 0 dB; `--lfe-trim` accepts −2.50 to 0 dB. In `auto`, summed attenuation cannot exceed 2.50 dB; when `--bass-trim` is present, its historical 1.50 dB total remains in effect, even when the shelf value is zero. The CLI validates explicit trims numerically; only the analyzer decides the automatic extension from measurements. Duplicates, incomplete options and invalid values are rejected even in `off`; valid values in `off` are zeroed and the cumulative limit does not apply. `run=no` preserves the existing batch and does not process audio.
+
+The shelf remains `bass=f=100:t=q:w=0.5:g=<dB>`, applied to the five final mains after preset processing and before existing limiters. LFE trim remains `volume=<dB>dB` before the LFE limiter. Paths are separate; the shared master may still produce indirect effects across channels when active. With all trims zero or `off`, no ABC filters or unity gains are inserted.
+
+Current checks are documented in [ABC_V2_VALIDATION.md](tests/ABC_V2_VALIDATION.md) and [test_abc.py](tests/test_abc.py); [ABC_VALIDATION.md](tests/ABC_VALIDATION.md) describes the previous V1. VHCF comparison is independent of ABC; see [COMPARISON.md](tools/vhcf/COMPARISON.md).
+
 
 ## Cache and progress
 
@@ -261,7 +359,7 @@ ANALYZER_CACHE_DIR=/path/to/cache ./audio_analyzer_psycho.sh eac3 no 768k si ""
 
 `ANALYZER_CACHE=0` disables caching. The default progress interval is 10 seconds. Deleting `.clearvoice_analyzer_cache` forces a full recalculation.
 
-After this update, regenerate `run_processing.sh` with `run=si`: older batches contain removed names and arguments. The current schema invalidates old metrics; subsequent changes limited to decision thresholds can reuse the measurements.
+To update trims already written into a batch, regenerate `run_processing.sh` with `run=si`; `run=no` preserves the existing batch. Timing consolidation does not invalidate V2 caches and retains `--bass-trim` compatibility.
 
 With `run=no`, an existing `run_processing.sh` is **neither overwritten nor deleted**.
 
@@ -408,16 +506,19 @@ The seasonal verdict includes inconclusive files in the 2/3 consensus denominato
 ### Local verification and cost
 
 ```bash
-bash tests/test_analyzer.sh
-bash tests/test_sonar_batch.sh
-bash tests/test_upmix_naming.sh
+bash tests/test_classifier_mixed.sh
+python tests/audit_classifier_grid.py
+python tests/test_classifier_audio.py
+bash tests/test_analyzer_temporaries.sh
+python tests/test_height_cli.py
+python tests/test_vhcf_output_exclusion.py
 ```
 
-Tests generate synthetic FLAC signals in a temporary directory and never execute the DSP processor. They cover persistent deficit/rare events, correlation +1/0/−1, DC, silence, fake 5.1, center, balance, percentiles, partial windows, cache, batch, single decoding, Dolby DRC, CLI and regression of all 32 historical fields against an independent reference filtergraph. No downloads or external services.
+The available tests check the classifier with 57 cases and a grid of 10,201 combinations, the analyzer with synthetic signals, cache, batch and safety blocks, temporary-file handling, bitrate parsing and output exclusions. `test_height_cli.py` also runs real DSP conversions and compares PCM across the two height-engine interfaces. VHCF integration tests are described below. No downloads or external services. `test_analyzer.sh`, `test_sonar_batch.sh` and `test_upmix_naming.sh`, cited in historical verification, are absent from this copy: their coverage was not fully rechecked.
 
 The additional cost is one full-band branch with eight level/DC statistics per window and AWK aggregation O(window count). Percentiles use a compact histogram. There is still only one decode; metadata logs grow linearly with duration. Synthetic tests verify calculations; they do not establish perceptual superiority on film material.
 
-Local measurement on a 100 s synthetic FLAC, mean of three uncached runs: historical reference 2.81 s / analyzer 4.01 s in UCRT64 (+42%); 2.79 s / 4.23 s with Git Bash and FFmpeg UCRT64 (+52%). This is not a film benchmark. The initial verification covered 23 groups. Subsequent refinements, replay of the reported Frankenstein metrics, and batch execution checks on a variable synthetic scene are documented in [tests/RESULTS.md](tests/RESULTS.md).
+Historical local measurement on a 100 s synthetic FLAC, mean of three uncached runs: historical reference 2.81 s / analyzer 4.01 s in UCRT64 (+42%); 2.79 s / 4.23 s with Git Bash and FFmpeg UCRT64 (+52%). This is not a film benchmark. The initial verification covered 23 groups. The historical `tests/RESULTS.md` document, covering subsequent refinements, Frankenstein metric replay and batch checks on a variable synthetic scene, is absent from this copy; these results are not new consolidation checks.
 
 ## Width MS
 
@@ -434,9 +535,11 @@ Width MS = RMS(SIDE) - RMS(MID)
 
 ## Listening level
 
-**No VOLAMP is applied to the signal, and no automatic loudness normalization is performed in the analyzer/5.1 processor path.** `I(full)` and LRA remain diagnostic measurements. Set listening volume on the **AVR**. Voice EQ, psychoacoustics and limiters retain their respective functions.
+**No VOLAMP is applied to the signal, and no automatic loudness normalization is performed in the analyzer/5.1 processor path.** `I(full)` and LRA remain diagnostic; ABC uses energy ratios between bands. Set listening volume on the **AVR**. Voice EQ, psychoacoustics and limiters retain their respective functions.
 
 ## `run_processing.sh`
+
+Answering **`t` (all)** at the first overwrite prompt applies to all subsequent files in the same batch run, including different presets. `s` allows only the current file and `n` skips it. The choice resets when the batch is launched again, so confirmation is requested again. To apply this fix, update **both the analyzer and the processor**, then regenerate `run_processing.sh` with `run=si`; updating only the processor does not fix older batches.
 
 With `run=si`, the batch contains lines such as:
 
@@ -463,6 +566,18 @@ The batch always uses each file's preset, derived exclusively from the classifie
 
 The main processing engine for **existing 5.1 tracks**.
 
+Historical preset descriptions, retained in their original wording:
+
+```text
+aegis    -> Simula NEURAL:X (DTS:X) | Cupola Sonora
+sonar    -> Simula Atmos (5.1.2) | Simulazione Verticale
+wide     -> Simula Dolby (7.1) | Allargamento Laterale
+aura     -> Simula Dolby (6.1) | Allargamento Posteriore
+voiceita -> Dialoghi Italiani (5.1)
+```
+
+These describe perceptual goals: output remains AC3/EAC3 5.1, without physical height channels, Atmos object reconstruction or a Dolby Atmos/DTS:X decoder; perceptual equivalence to the named systems is not guaranteed.
+
 ## Features
 
 - 5.1 input, AC3/EAC3 `5.1(side)` output;
@@ -478,7 +593,7 @@ The main processing engine for **existing 5.1 tracks**.
 - dedicated LFE limiter; dedicated LFE filtering remains the hardware's responsibility;
 - no Atmos compensation; detection is informational only;
 - speakers remain Small, with bass management and the roughly 110 Hz crossover handled by the AVR; mains retain a 20 Hz safety high-pass;
-- FL/FR retain the high-pass without additional tonal EQ; final limiting is handled by the master;
+- FL/FR retain the high-pass and optional ABC low-shelf; final limiting is handled by the master;
 - no automatic common gain; listening volume is controlled on the AVR;
 - video, subtitles, chapters and attachments copied; optional retention of the selected source 5.1 track;
 - DSP, audio encoding and mux in one FFmpeg process into a temporary MKV;
@@ -501,15 +616,27 @@ Order: **preset surround block → final decorrelation/ambience (bypassed in VOI
 
 WIDE retains its separate **3500 Hz high shelf, +0.1 dB, Q 0.8** after the SL/SR `amix` stages. Vertical cues still depend on HEIGHT branches, and width on delays, all-pass filters and decorrelated branches.
 
-Direct delays remain **0 ms** in AEGIS/SONAR and **1 ms** in WIDE/AURA. Presence, HEIGHT, late-reflection, decorrelation and ambience branches retain their existing gains, filters and parameters. Voice EQ and limiters are also part of the DSP chain.
+With the legacy height engine, direct delays remain **0 ms** in AEGIS/SONAR and **1 ms** in WIDE/AURA. Presence, HEIGHT, late-reflection, decorrelation and ambience branches retain their existing gains, filters and parameters. Voice EQ and limiters are also part of the DSP chain. The optional SONAR/AEGIS VHCF engine is described below.
 
-Nominal FC gain is **+4.0 dB** across all presets: AEGIS, SONAR, WIDE, AURA and VOICEITA. Equalization and limiters remain unchanged; limiters may contain part of the increase on peaks.
+The center retains moderate support: **+2.75 dB nominal gain in AEGIS, SONAR, WIDE and AURA**, **+3.25 dB in VOICEITA**. After the finishing volume, excluding EQ and before limiters and shared processing, support is approximately **+2.40 dB** in spatial presets and **+2.80 dB** in VOICEITA. The aim is clear, present dialogue without pushing it excessively ahead of the scene.
+
+Presence EQ is gentler than in the previous +4 dB tuning:
+
+| Preset | Nominal FC gain | 1650 Hz bell (Q 1.6) | 2450 Hz bell (Q 1.3) | 3800 Hz bell (Q 2.0) |
+|---|---:|---:|---:|---:|
+| AEGIS | +2.75 dB | +0.6 dB | +1.0 dB | +0.7 dB |
+| SONAR | +2.75 dB | +0.6 dB | +1.1 dB | +0.7 dB |
+| WIDE | +2.75 dB | +0.6 dB | +1.1 dB | +0.7 dB |
+| AURA | +2.75 dB | +0.5 dB | +0.9 dB | +0.6 dB |
+| VOICEITA | +3.25 dB | +0.5 dB | +1.1 dB | +0.7 dB |
+
+This fixed correction affects the whole center channel, not only speech: it does not enforce a maximum FC/front ratio or guarantee the same balance on every mix. Limiters may contain some support on peaks. Compare dialogue and action scenes with perceived loudness matched. Reprocess the originals with the updated processor to use this tuning; an existing batch that calls that processor already uses the new values.
 
 ### VOICEITA — Italian dialogue priority
 
 ```mermaid
 flowchart LR
-  FC["FC: HPF 20 Hz, gain 4.0 dB, voice EQ, volume 0.95"] --> LIMIT["FC: limiter 0.89; LFE: limiter 0.90"]
+  FC["FC: HPF 20 Hz, gain 3.25 dB, voice EQ, volume 0.95"] --> LIMIT["FC: limiter 0.89; LFE: limiter 0.90"]
   SUR["SL/SR: HPF 20 Hz, 3200 Hz bell +0.2 dB; no expansion"] --> JOIN
   LR["FL/FR: HPF 20 Hz"] --> JOIN
   LFE["LFE: no dedicated HPF"] --> LIMIT
@@ -523,7 +650,7 @@ Compare it with other presets when dialogue sounds muddy or recessed, especially
 
 The fixed tuning acts on the **whole center channel**, including music and effects. It does not separate speech or recognize the language/dubbing. Evaluate actual dialogue with perceived loudness matched between presets; improvement is not guaranteed on every mix.
 
-**Center level:** `volume=4.0dB` followed by `volume=0.95`, about **+3.55 dB net excluding EQ and before shared processing**. The existing tuning, including the +0.2 dB bell at 150 Hz, is preserved. This static correction does not selectively recover quiet lines and can increase limiter action on peaks. Shared limiters and final trim remain active, without Atmos offsets.
+**Center level:** `volume=3.25dB` followed by `volume=0.95`, about **+2.80 dB net excluding EQ and before limiters and shared processing**. The 150 Hz bell remains at +0.2 dB; presence between 1650 and 3800 Hz is restrained as shown in the table. This static correction does not selectively recover quiet lines and can increase limiter action on peaks. Shared limiters and final trim remain active, without Atmos offsets.
 
 **Center EQ (FC):** a standalone chain, without adding `VOICE_EQ_BASE`:
 
@@ -533,9 +660,9 @@ The fixed tuning acts on the **whole center channel**, including music and effec
 | Bell | 150 Hz | +0.2 dB | 1.1 |
 | Bell | 300 Hz | −1.0 dB | 1.0 |
 | Bell | 450 Hz | −0.6 dB | 1.2 |
-| Bell | 1650 Hz | +0.7 dB | 1.6 |
-| Bell | 2450 Hz | +1.4 dB | 1.3 |
-| Bell | 3800 Hz | +0.9 dB | 2.0 |
+| Bell | 1650 Hz | +0.5 dB | 1.6 |
+| Bell | 2450 Hz | +1.1 dB | 1.3 |
+| Bell | 3800 Hz | +0.7 dB | 2.0 |
 
 Cuts at **300 and 450 Hz** target thick/muddy speech. Boosts at **1650, 2450 and 3800 Hz** support articulation and consonant presence. This dedicated chain adds no filters at 1100, 5200, 6800 or 7200 Hz.
 
@@ -545,34 +672,285 @@ Cuts at **300 and 450 Hz** target thick/muddy speech. Boosts at **1650, 2450 and
 
 ## SONAR / AEGIS vertical contribution
 
-**`HEIGHT_MODE=increased` is the default**. It multiplies only the `SLh` and `SRh` vertical branches by **1.15**, before their sum with the other surround branches. It applies throughout processing to Atmos and non-Atmos sources; the analyzer does not choose it from measurements.
+Choose only **legacy** (default) or **vhcf**, without selecting an intensity. Legacy preserves the previous default: **1.15** on the height branches of SONAR and AEGIS. VHCF uses fixed preset weights: **AEGIS 70% direct / 30% FIR**, **SONAR 50% direct / 50% FIR**.
 
-| Environment variable | Vertical-branch multiplier |
-|---|---|
-| `HEIGHT_MODE=reduced` | 0.75 |
-| `HEIGHT_MODE=normal` | 1.00; no added filter, previous level |
-| `HEIGHT_MODE=increased` | **1.15; default** |
+In the current implementation VHCF replaces the direct branch with `y = (1-beta)*x + beta*FIR(x)` and removes the legacy height branch; `x` is the already filtered direct signal and `beta` is 0.30 for AEGIS, 0.50 for SONAR. Presence, ambience and decorrelation retain their existing paths. There is no isolated vertical contribution with a dedicated multiplier.
 
-This affects **SONAR and AEGIS only**. WIDE, AURA and VOICEITA keep their own processing. Delays, EQ and ambience branches are not adjusted by this variable. Output remains 5.1; the factor is neither a percentage of perceived height nor a gain increase for the whole surround signal.
+Amplifying FIR(x) alone would change the direct/FIR ratio; amplifying y would also affect the direct component. Amplifying the residual `FIR(x)-x` likewise amounts to changing beta. These changes could alter the spectrum, levels in the derived decorrelation layer and master limiter action. A selective 2.61% increase therefore cannot meet all these constraints: ABC does not change FIR or beta; separate VHCF layer tuning is described below. An electrical gain increase would not establish a measured increase in perceived elevation.
+
+<a name="height-engines"></a>
+
+### SONAR / AEGIS VHCF (Virtual Height Cue Filter)
+
+`HEIGHT_ENGINE` applies to SONAR and AEGIS. WIDE, AURA and VOICEITA ignore it.
+
+**Before using VHCF:** check that you have also copied `filters` beside the processor, preserving the structure shown in [Installation](#installation).
+
+| `HEIGHT_ENGINE` | Processing | EAC3 output suffix (likewise for AC3) |
+|---|---|---|
+| `legacy` (default) | Original graph, including 32 ms height delay, all-pass filters, EQ and gains | `_EAC3_Aegis.mkv`, `_EAC3_Sonar.mkv` |
+| `vhcf` | Blend the existing direct surround with its minimum-phase FIR convolution | `_EAC3_Aegis_VHCF.mkv`, `_EAC3_Sonar_VHCF.mkv` |
+
+For VHCF, `x` is the existing direct branch after its 20 Hz HPF and `volume=0.95`. Each side separately uses **`y = (1-beta)*x + beta*convolution(x,FIR)`**, with `amix normalize=0`. For SONAR, the subsequent mix retains weights `1 / 0.6 / 0.2` for y, presence and late, and gain `1.05`. The legacy height branch is removed, including the 32 ms delay, empirical filters and branch-specific gains; there is no duplicate direct branch. AIR keeps its filters and gain and receives the new surround mix. FC, fronts, LFE, microboost, limiters, trim and codecs remain unchanged.
+
+| Preset | Direct | VHCF | FIR |
+|---|---:|---:|---:|
+| SONAR | 50% | 50% | 45° |
+| AEGIS | 70% | 30% | 45° |
+
+These are **amplitude weights in the blend**, not percentages of energy or perceived elevation. The 70/30 blend provides an intermediate treatment compared with SONAR's 50/50; these ratios are not a validated psychoacoustic calibration. Tests verify DSP correctness; perceptual effects require listening comparisons at comparable levels.
+
+Experimental weights are fixed in `configure_height_engine`. AEGIS retains its subsequent **1.05 / 0.80 / 0.45** weights for y, presence and late, final gain **0.95**, and AIR **0.034**. SONAR retains the values described above. The AEGIS VHCF suffix is `_EAC3_Aegis_VHCF.mkv` (likewise for AC3).
 
 ```bash
-# Uses increased unless HEIGHT_MODE is already exported
-./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k sonar "film.mkv"
-
-# Restore the previous vertical contribution for this run
-HEIGHT_MODE=normal ./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k sonar "film.mkv"
-
-# Pass the setting to processes launched by the batch
-HEIGHT_MODE=reduced ./run_processing.sh
+bash ./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k aegis "film.mkv" vhcf
+bash ./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k sonar "film.mkv" vhcf
+# Return to the classic engine
+bash ./aegis_sonar_wide_aura_voice_psycho.sh eac3 si 768k sonar "film.mkv" legacy
 ```
 
-The batch does not store per-file HEIGHT_MODE values: it inherits the environment or uses the processor default. Regenerate old batches to adopt the current CLI. Output names do not include HEIGHT_MODE, so retain variants under different names for comparison.
+Pass the engine as the final argument: `bash ./run_processing.sh vhcf` or `bash ./run_processing.sh legacy`. Batches automatically apply moderate VHCF to AEGIS files and stronger VHCF to SONAR files; WIDE/AURA/VOICEITA remain unchanged. Regenerate old batches with the updated analyzer. Single-file processor commands accept the same trailing argument. Without an argument, HEIGHT_ENGINE is inherited from the environment and defaults to legacy; an explicit argument overrides it. The `--files` form retains all filenames: use the environment or batch for that form. The `_VHCF` suffix separates experimental from classic outputs.
+
+```bash
+# Generate or update the batch using the current analyzer
+bash ./audio_analyzer_psycho.sh eac3 si 768k si "film.mkv"
+# Apply VHCF according to each file's selected preset
+bash ./run_processing.sh vhcf
+```
+
+VHCF requires `sha256sum` (GNU coreutils, available in Git Bash), FFprobe, and FFmpeg supporting `afir` with **all** these options:
+
+```text
+dry=1:wet=1:irnorm=-1:irgain=1:irfmt=mono:minp=64:maxp=512:precision=double
+```
+
+`irnorm=-1` preserves the FIR coefficients. The deprecated `gtype=none` option, which no longer has any effect, has been removed to avoid FFmpeg warnings.
+
+The processor checks the FIR checksum, format and loading through a real AFIR trial. Incompatibilities stop processing with diagnostics, without fallback. Legacy does not require AFIR. Python is not required at runtime. Only `filters/vhcf/vhcf_surround_45deg.wav` is loaded, relative to the script directory even with spaces or a different working directory. Media remains input 0 and the FIR input 1; explicit mappings prevent the FIR becoming an output audio track. Output remains **5.1(side), 48 kHz**, without extra height channels.
+
+The VHCF revision moderates added layers only: **Presence x0.85**, **Late x0.80** in AEGIS and SONAR. FIRs, direct path, 70/30 and 50/50 blends, delays and AIR retain their tuning. Legacy, WIDE, AURA and VOICEITA retain their spatial branches. Reproduce the full-chain synthetic comparison with `python tools/vhcf/compare_surround.py`; see [COMPARISON.md](tools/vhcf/COMPARISON.md) for results and limitations. This does not demonstrate greater perceived elevation.
+
+Compare center balance on two aligned tracks with `python tools/compare_voice.py original.mkv processed.mkv --output voice.json`. Select zero-based audio ordinals with `--original-audio` and `--processed-audio`. The report measures 250-5000 Hz FC/front energy in 500 ms windows, not speech comprehension or limiter gain reduction. FC gains are +2.75 dB in spatial presets and +3.25 dB in VOICEITA.
+
+## VHCF: scientific foundations and validation
+
+### Psychoacoustic principle and differential model
+
+**VHCF (Virtual Height Cue Filter)** is a psychoacoustic processing engine for conventional physical loudspeakers connected to a 5.1 home theater system. It attempts to modify spectral cues associated with elevation perception, derived from **Head-Related Transfer Functions (HRTFs)**: direction-dependent acoustic responses between a source and the ears. The literature listed below provides theoretical foundations and experimental precedents; it does not specifically validate ClearVoice.
+
+The design principle is the ratio of HRTF magnitudes at the same azimuth:
+
+```text
+H_VHCF(f) = |H(f, azimuth, target_elevation)| / |H(f, azimuth, reference_elevation)|
+```
+
+The generator computes this ratio as a difference in dB between target and reference spectra, with a numerical magnitude floor before taking the logarithm. Aggregation and regularization follow: the distributed FIR is therefore a design approximation of the differential principle, rather than a complete binaural HRTF. The physical loudspeaker and the listener's anatomy already form part of the natural acoustic path; the filter attempts to modify its spectral cues without guaranteeing exact reconstruction of the response of a genuinely elevated source.
+
+VHCF does not perform binaural headphone rendering, multichannel 5.1.2 upmixing, Dolby Atmos object reconstruction or cancellation of acoustic crosstalk between loudspeakers and ears. It is distinct from proprietary Dolby and DTS virtualizers. Output remains a conventional **5.1 AC3/EAC3** stream, without additional height channels.
+
+### Dataset and FIR generation
+
+The source is **SADIE II v2-2**, Audio Lab, University of York.
+
+**Official dataset sources:**
+
+- [Official SADIE II repository on Zenodo](https://doi.org/10.5281/zenodo.12092466): dataset deposit, version 2-2, with downloadable files and metadata.
+- [Official SADIE project website, University of York](https://www.york.ac.uk/sadie-project/): the project's home page.
+- [SADIE II database, University of York](https://www.york.ac.uk/sadie-project/database.html): the database's specific page.
+- [SADIE II Database — York Research Database](https://pure.york.ac.uk/portal/en/datasets/sadie-ii-database/): dataset record in the University of York's research archive, with attribution and a link to the Zenodo deposit.
+
+The original SADIE II scientific publication (2018) is listed in the [annotated scientific references](#annotated-scientific-references), separately from the dataset sources.
+
+The following parameters can be checked in [generate_vhcf.py](tools/vhcf/generate_vhcf.py) and [metadata.json](filters/vhcf/metadata.json):
+
+| Item | Configuration |
+|---|---|
+| Subjects/HRTF sets | D1, D2, H3, H4, H5 |
+| Design azimuths | 110° and 250° |
+| Reference elevation | 0° |
+| Target elevations | 30°, 45°, 60° |
+| Per-subject aggregation | Mean in dB of the differences across both ears and both directions |
+| Robust aggregation across subjects | Median of the five curves at each frequency bin |
+| Smoothing | Gaussian on a logarithmic grid, 1/6 octave |
+| Regularization | Target limited to ±6 dB, then correction tapered at the band edges |
+| FIR | Minimum-phase, 512 taps, 48000 Hz, mono float32 WAV |
+| Integrity and traceability | Source SOFA and WAV SHA256 hashes, positions and library versions in metadata |
+
+The diagram follows the generator: differences are calculated separately for each target elevation, rather than between the three final filters.
+
+```mermaid
+flowchart TD
+    S["SADIE II: D1, D2, H3, H4, H5; azimuths 110 and 250 degrees"] --> R["Reference HRIRs: elevation 0 degrees"]
+    S --> T["Target HRIRs: elevations 30, 45 and 60 degrees"]
+    R --> RS["HRTF magnitudes: FFT and numerical floor before the logarithm"]
+    T --> TS["HRTF magnitudes: FFT and numerical floor before the logarithm"]
+    RS --> D["Difference in dB: target minus reference, for each elevation"]
+    TS --> D
+    D --> A["Mean in dB: both ears and both azimuths, per subject"]
+    A --> M["Median across the five subjects, per frequency bin"]
+    M --> G["Gaussian smoothing on a logarithmic grid: 1/6 octave"]
+    G --> C["Target limited to +/-6 dB, then tapered at the band edges"]
+    C --> P["Hann FIR prototype: 1023 taps, squared magnitude"]
+    P --> F["Homomorphic minimum-phase conversion: 512 taps"]
+    F --> W["Three mono float32 WAVs: 30, 45 and 60 degrees; 48 kHz"]
+    W --> J["metadata.json: parameters, provenance, SHA256 and design results"]
+```
+
+**Purely illustrative example, not measured on SADIE II:** at a hypothetical frequency, the horizontal HRTF is −8 dB and the elevated HRTF is −5 dB. The difference is `−5 − (−8) = +3 dB`, or a magnitude ratio of approximately `10^(3/20) = 1.41`. This is the contribution of a single measurement before averaging, median aggregation, smoothing and regularization: neither the final preset gain nor a prediction of perceived elevation.
+
+| Item | Purpose |
+|---|---|
+| `vhcf_surround_30deg.wav` | FIR available for future experiments; not loaded by current processing |
+| `vhcf_surround_45deg.wav` | Only operational FIR, used by AEGIS and SONAR |
+| `vhcf_surround_60deg.wav` | FIR available for future experiments; not loaded by current processing |
+| `metadata.json` | Generation parameters, source traceability and integrity hashes; does not dynamically select a filter |
+| SADIE II dataset | Original acoustic measurements used offline to design the FIRs; not required at runtime |
+
+**These WAVs are not sounds to overlay on the soundtrack:** their samples store the coefficients of FIR impulse responses. The processor loads only the 45° WAV, checks the expected hash embedded in the code and does not dynamically compare the three WAVs. The nominal angle describes the filter design, without guaranteeing a corresponding perceived elevation.
+
+The azimuths and elevations in the table are FIR design parameters, rather than positions measured in a domestic room. The operational filter remains **45°**.
+
+Unlike up-firing speaker systems, VHCF does not require a ceiling reflection to apply spectral elevation cues. Ceiling height, room reflections and reverberation can still affect the perceptual result of both legacy and VHCF. No automatic room-acoustic compensation is applied.
+
+The taper keeps correction at zero up to 200 Hz, reaches full correction at 800 Hz, maintains it up to 14 kHz and returns to zero at 20 kHz. The design uses a 1023-tap `firwin2` prototype with squared magnitude, followed by homomorphic `minimum_phase(..., half=True)` conversion to 512 taps. **±6 dB limits the target**, rather than imposing an exact bound on the realized response: metadata reports maximum design errors of approximately 0.243 / 0.180 / 0.186 dB for 30° / 45° / 60°, respectively.
+
+SADIE II HRTFs come from acoustic measurements with physical sources. The perceptual tests in the 2018 SADIE II study cited in the [scientific references](#annotated-scientific-references) were instead conducted over headphones. SADIE II supplies the data used by ClearVoice; it is not a direct perceptual validation of VHCF over loudspeakers.
+
+### Preset integration and frequency response
+
+Convolution applies the coefficients to the input signal:
+
+```text
+y[n] = sum(h[k] * x[n-k]), k = 0,...,511
+```
+
+`h[k]` is the FIR coefficient at a delay of `k` samples; `x[n-k]` is a past surround sample. The output is a weighted sum of delayed copies **of the same signal**, rather than playback of the FIR WAV over the film. In the following formula, `y` instead denotes the final direct/convolved blend.
+
+The path below is repeated independently for SL and SR. Presence and Late branch from the original input; AIR instead derives from the assembled mix. SL/SR retain their different delays and allpass filters as implemented in the code.
+
+```mermaid
+flowchart TD
+    S["Original surround: SL or SR"] --> X["Direct branch x: delay 0 ms, 20 Hz HPF Q 0.707, gain 0.95"]
+    X --> DR["Direct copy"]
+    X --> F["AFIR with the 45-degree mono FIR: no IR normalization"]
+    W["vhcf_surround_45deg.wav"] --> F
+    DR --> M["Unnormalized blend: AEGIS 70/30; SONAR 50/50"]
+    F --> M
+    S --> P["Presence: 18 ms delay, preset HPF, EQ and gain; VHCF scale 0.85"]
+    S --> L["Late: preset delays and filters; VHCF scale 0.80"]
+    M --> U["Sum y, Presence and Late: preset weights and final gain"]
+    P --> U
+    L --> U
+    U --> MAIN["Main copy"]
+    U --> AIR["AIR: preset filters, delay, allpass, EQ and gain"]
+    MAIN --> ADD["Sum main and AIR, without normalization"]
+    AIR --> ADD
+    ADD --> E["Final 3200 Hz EQ +0.1 dB; optional ABC shelf"]
+    E --> J["5.1 join with FL, FR, FC and LFE from their respective paths"]
+    J --> O["Shared master limiter, final trim and encoding: 5.1 output"]
+```
+
+`afir` uses `dry=1:wet=1:irnorm=-1:irgain=1:irfmt=mono:minp=64:maxp=512:precision=double`. Here `dry` and `wet` are convolution input and output gains: the parallel blend is performed by the following `amix` with `normalize=0`, rather than by a second implicit direct path inside AFIR. Convolution buffering should not be confused with the legacy 32 ms height delay, which VHCF removes. The minimum-phase FIR retains its own phase response; the other delayed branches can still interfere when summed.
+
+The SONAR/AEGIS table above gives the actual fixed, experimental weights. Convolution is independent for **SL and SR**, using the same 45° mono FIR without digital crossfeed between the surround channels:
+
+```text
+y = (1 - beta) * x + beta * convolution(x, FIR)
+beta = 0.50 (SONAR), 0.30 (AEGIS)
+```
+
+As described in the operational path, `x` is the direct signal after the 20 Hz HPF and 0.95 gain; the blend replaces that direct branch and removes the empirical height branch, retaining the **Presence, Late reflections and AIR** paths. In VHCF only, Presence receives a final **0.85** factor and Late **0.80**; AIR retains its tuning. Runtime processing uses **FFmpeg**; Python is needed only for FIR development, regeneration and validation. **Legacy remains the default engine; VHCF is optional.** The 30° and 60° FIRs are retained for future experiments. **45° identifies the filter's design elevation, rather than the height necessarily perceived.**
+
+![Frequency response of the isolated 30°, 45° and 60° VHCF FIRs](filters/vhcf/frequency_response.png)
+
+The existing plot shows the **isolated FIR responses**, calculated from the generated coefficients. It does not show the complete SONAR/AEGIS preset responses, which include the direct/FIR blend and other DSP branches, or an acoustic response measured in the room.
+
+| Aspect | Current legacy | Current VHCF |
+|---|---|---|
+| Parameter origin | Empirical tuning of filters, delays and gains | Measured HRTF differences underpin the FIR; aggregation, regularization and weights are design choices |
+| Mechanism and filter role | Parallel height branch with HPF/LPF, allpass and EQ to modify spectrum and phase | Convolution of the direct signal with the 45° differential minimum-phase FIR |
+| 32 ms height delay | Present in the dedicated height branch | Legacy height branch removed; its 32 ms delay is not transferred to the blend |
+| Direct and processed components | Direct summed with Presence, Height and Late using preset weights | AEGIS 70/30 or SONAR 50/50 direct/FIR blend, then summed with Presence and Late |
+| Presence, Late and AIR | Layers retained with legacy tuning | Layers retained; Presence ×0.85, Late ×0.80; AIR keeps its tuning and receives the new mix |
+| Temporal coherence | Delayed copies and filters with their own phase responses | Removes the 32 ms height copy but retains FIR phase and other layer delays: interference remains possible |
+| Perceptual limits | No specific perceived elevation guaranteed | No specific perceived elevation guaranteed; no superiority over legacy demonstrated by controlled tests |
+
+This comparison concerns the currently distributed code: it does not claim that FIR processing is entirely new compared with every historical version.
+
+### Temporal coherence: a hypothesis to test
+
+VHCF replaces the legacy height branch delayed by **32 ms** with the direct/FIR **minimum-phase** blend. For the same magnitude response, a minimum-phase FIR concentrates energy earlier than non-minimum-phase realizations; this does not mean zero phase or no group delay. Removing that explicitly delayed copy may improve temporal coherence and reduce some interference when summed with the direct signal.
+
+Greater sonic definition is a hypothesis for level-matched listening tests, not a demonstrated ClearVoice result. The direct/FIR blend can still have phase interactions; Presence, Late reflections and AIR retain their delays; Presence and Late receive the VHCF factors described above. The numerical checks below verify convolution and do not establish a perceptual benefit.
+
+### FFmpeg/NumPy numerical validation
+
+The [test_vhcf.py](tools/vhcf/test_vhcf.py) test compares FFmpeg convolution with `numpy.convolve` using a 48000-sample impulse signal at 48000 Hz, amplitude 0.25 and offset 4096. The reference is truncated to the input length. Previously obtained results, also verifiable from the local test WAVs, are:
+
+| FIR | SHA256 | Sample rate | Input/output samples | Gain error | Additional peak shift | Maximum absolute error | Result |
+|---|---|---:|---:|---:|---:|---:|---|
+| 30° | OK | 48000 Hz | 48000 / 48000 | 0.000000 dB | 0 samples | 1.185846126 × 10⁻²⁰ | PASS |
+| 45° | OK | 48000 Hz | 48000 / 48000 | 0.000000 dB | 0 samples | 1.185846126 × 10⁻²⁰ | PASS |
+| 60° | OK | 48000 Hz | 48000 / 48000 | 0.000000 dB | 0 samples | 1.016439537 × 10⁻²⁰ | PASS |
+
+Gain error is the ratio in dB between the FFmpeg and NumPy peaks, zero at the reported precision; it does not imply a flat FIR response. Duration remains unchanged **in this test**. The shift is measured relative to the reference convolution peak: zero does not establish an absolute absence of group delay or computational latency.
+
+These results concern numerical convolution correctness with the AFIR options above on the tested build, **FFmpeg 9.0.2 full_build from gyan.dev on Windows**. They do not extend general suite support beyond FFmpeg 8.x stated in the requirements or guarantee identical results on other builds. Stereo checks also verify independent impulses and a silent inactive channel. **Numerical validation does not demonstrate perceptual elevation effectiveness.**
+
+### Annotated scientific references
+
+- [**Virtual Ceiling Speaker: Elevating Auditory Imagery in a 5-Channel Reproduction** (2009)](https://aes.org/publications/elibrary/elibrary-page/?id=15081). A precedent for generating elevated auditory images through five channels. It uses crosstalk cancellation with the center and surrounds, a different method from ClearVoice's differential filter.
+- [**Applying Spectral Cues to Generate Elevated Sound Sources Displayed via Ear-Level Loudspeakers** (2011)](https://www.researchgate.net/publication/289720079_Applying_spectral_cues_to_generate_elevated_sound_sources_displayed_via_ear-level_loudspeakers). Particularly relevant to relative HRTF spectra and filtering with physical loudspeakers in a 5.1 layout; it uses CIPIC data and a different filter design from VHCF. The year verified in the [INTER-NOISE 2011 proceedings](https://www.proceedings.com/content/013/013325webtoc.pdf) is 2011, rather than 2010.
+- [**Reproducing Virtually Elevated Sound via a Conventional Home-Theater Audio System** (2014)](https://doi.org/10.17743/jaes.2014.0019). Investigates virtually elevated sources through conventional home theater; its hybrid method with crosstalk cancellation and inverse filters differs from ClearVoice.
+- [**Sound Source and Loudspeaker Base Angle Dependency of Phantom Image Elevation Effect** (2017)](https://aes.org/publications/elibrary/elibrary-page/?id=19203). Examines how loudspeaker geometry and source spectral and temporal characteristics affect phantom image elevation, helping explain limits to generalization.
+- [**A Perceptual Evaluation of Individual and Non-Individual HRTFs: A Case Study of the SADIE II Database** (2018)](https://doi.org/10.3390/app8112029). Scientific reference for the dataset used for the FIRs. Evaluates individual and non-individual HRTFs over headphones, rather than the VHCF implementation on a 5.1 AVR.
+- [**The Illusion of Elevated Lateral Sources Using Loudspeakers in the Horizontal Plane** (2026)](https://openresearch.surrey.ac.uk/esploro/outputs/conferenceProceeding/The-illusion-of-elevated-lateral-sources/991142996402346). University of Surrey study of HRTF-derived magnitude difference filters and horizontal-plane loudspeakers. The effect varies with azimuth and is greater at positions ipsilateral to the ear associated with the filter. The relationship between listener position, sources and contributions at each ear therefore matters; the results cannot be directly extrapolated to ClearVoice's 110°/250° surround azimuths.
+
+These works support the general principle of virtual elevation through physical loudspeakers and document its conditions and limitations. None specifically validates ClearVoice's FIRs, weights or presets.
+
+**The authors' experimental results, distinct from ClearVoice:**
+
+| Study | Reported result and verification limits |
+|---|---|
+| Jo et al., 2011, reference above | The original abstract reports modal elevation responses above 45° using ear-level 5.1 loudspeakers in an acoustically damped environment. Raising surrounds relative to fronts moved the modal response up to 90°. These are results for their CIPIC system with eight flat-Kaiser filters; the full paper was unavailable for consultation. |
+| Bland et al., 2026, [author-deposited paper](https://www.researchgate.net/publication/408534280_The_illusion_of_elevated_lateral_sources_using_loudspeakers_in_the_horizontal_plane) | Virtual elevation shift reaches about 50% of the physically elevated reference shift at central azimuths and decreases laterally. This is a ratio of perceptual shifts, not a percentage of listeners. |
+
+These results support the possibility of virtual elevation through physical loudspeakers under the studies' conditions. They do not establish perceived height, sonic definition or superiority of ClearVoice presets.
+
+### Scientific and perceptual limitations
+
+VHCF effectiveness potentially depends on individual anatomy, listener position, loudspeaker geometry and response, room acoustics, AVR calibration, the material's spectral content and interaction with any AVR virtualizers. Absence of crossfeed in the DSP does not eliminate natural acoustic crosstalk in the room.
+
+HRTF aggregation, the minimum-phase FIR, the ±6 dB target limit and SONAR/AEGIS weights are **experimental ClearVoice design choices**. They can change timbre and increase peaks/loudness; listening comparisons require comparable levels. The implementation has not yet undergone a **controlled perceptual study**: neither a specific elevation for every listener nor perceptual equivalence to Dolby Atmos has been demonstrated.
+
+### License and reproducibility
+
+The derived FIRs are [vhcf_surround_30deg.wav](filters/vhcf/vhcf_surround_30deg.wav), [vhcf_surround_45deg.wav](filters/vhcf/vhcf_surround_45deg.wav) and [vhcf_surround_60deg.wav](filters/vhcf/vhcf_surround_60deg.wav); [metadata.json](filters/vhcf/metadata.json) records source/filter SHA256 hashes, positions, design errors and library versions. The Zenodo version identifies the cited source; exact coefficient reproduction requires SOFA files matching the recorded hashes, rather than filenames alone.
+
+The original file included in the repository, [LICENSE-SADIE.txt](filters/vhcf/LICENSE-SADIE.txt), contains the **Apache License, Version 2.0**. Attribution in [NOTICE-SADIE.txt](filters/vhcf/NOTICE-SADIE.txt) is **Copyright 2018, University of York**, Audio Lab; data recorded and developed by Cal Armstrong, Lewis Thresh and Gavin Kearney. Distributed WAVs are derived filters, rather than unmodified SADIE HRIRs.
+
+Section 4 of the license requires providing recipients with a license copy, marking changes in modified files, retaining applicable copyright, patent, trademark and attribution notices in distributed source form, and reproducing relevant notices from any upstream `NOTICE`. Retain the license and derivation notice accordingly; the local notice states that original SOFA archives were unavailable for the final check of any archive-specific NOTICE files and that it does not replace them.
+
+Development tools are [inspect_sofa.py](tools/vhcf/inspect_sofa.py), [generate_vhcf.py](tools/vhcf/generate_vhcf.py), [test_vhcf.py](tools/vhcf/test_vhcf.py) and the integration test [test_sonar_vhcf.py](tests/test_sonar_vhcf.py). [requirements.txt](tools/vhcf/requirements.txt) specifies NumPy 2.5.5, SciPy 1.18.1, h5py 3.16.0 and Matplotlib 3.11.2. Development output is separate from the official FIRs, which the generator refuses to overwrite:
+
+```bash
+python -m pip install -r tools/vhcf/requirements.txt
+python tools/vhcf/inspect_sofa.py --datasets "/path/to/SADIE II"
+python tools/vhcf/generate_vhcf.py --datasets "/path/to/SADIE II" --output tools/vhcf/output
+# Alternatively, export VHCF_DATASETS with the external dataset path
+python tools/vhcf/test_vhcf.py
+python tests/test_sonar_vhcf.py
+# Optional comparison with a previous copy of the processor:
+python tests/test_sonar_vhcf.py --baseline "/previous/aegis_sonar_wide_aura_voice_psycho.sh"
+```
+
+Tests read `filters/vhcf/` directly, compare FFmpeg against NumPy and check stereo isolation, duration and alignment. The integration test uses synthetic media and writes graphs, PCM, full surround spectral responses and EBU R128 measurements under Git-ignored `tools/vhcf/test/`. `--baseline` adds exact graph and decoded PCM comparisons for five presets at their previous default. Tests do not require SOFA datasets.
 
 ## Syntax
 
 ```bash
 ./aegis_sonar_wide_aura_voice_psycho.sh \
-  <ac3|eac3> <si|no> <bitrate> <preset> <file|"">
+  <ac3|eac3> <si|no> <bitrate> <preset> <file|""> [legacy|vhcf]
 ./aegis_sonar_wide_aura_voice_psycho.sh --files \
   <ac3|eac3> <si|no> <bitrate> <preset> <file1> [file2 ...]
 ```
@@ -588,12 +966,25 @@ The order `<codec> <keep> <file|""> [bitrate] [preset]` is also accepted, withou
 | `bitrate` | `256k–640k` AC3; `256k–768k` EAC3, in `64k` steps | `640k` AC3, `768k` EAC3 | Out-of-range values are rejected before encoding |
 | `preset` | `aegis`, `sonar`, `wide`, `aura`, `voiceita` | `sonar` | DSP mode; VOICEITA is manual only |
 | `file` | File or empty string | Current folder | `""` means the current folder |
+| `height_engine` (optional final argument) | `legacy`, `vhcf` | HEIGHT_ENGINE environment, otherwise `legacy` | Applies to AEGIS and SONAR; standard single-file or `""` form |
+
+The analyzer and processor accept only integer bitrates, optionally suffixed with `k/K` (leading zeros are decimal too). Integer `M/m` suffixes remain recognized, but no integer megabit value lies within the allowed ranges. Decimals are rejected. `keep=si` retains only the selected source track, rather than all audio tracks or languages.
 
 ## 5.1 processor configuration
 
-The 5.1 processor disables Dolby DRC in decoding, applies **no VOLAMP**, performs **no loudness normalization**, and has **no Atmos compensation**. Voice EQ, presets, decorrelation, filters and their parameters are preserved. Limiter thresholds remain **FC 0.89, LFE 0.90, master 0.92**; default FINAL_TRIM is **−1.0 dB**. FL/FR retain the 20 Hz high-pass; the shared 12 kHz shelf remains disabled.
+Dolby DRC is disabled in decoding; no VOLAMP, loudness normalization or Atmos compensation. The center uses the moderate support and EQ described in the preset section; decorrelation and spatial parameters retain their tuning. FL/FR retain the 20 Hz HPF; the shared 12 kHz shelf remains disabled.
 
-Limiter attack/release times remain **FC 1.5 / 80 ms**, **LFE 2 / 120 ms** and **master 2.5 / 80 ms**. The main processor and Atmos preparer check primary-track format without post-codec True Peak scans or retries. Output naming remains unchanged, for example `film_EAC3_Sonar.mkv` and `film-0.mkv`. Upmix and ASMR retain their own True Peak checks and retries, documented below.
+| Stage | Linear threshold | Attack / release |
+|---|---:|---|
+| FC limiter | 0.89 | 1.5 / 80 ms |
+| LFE limiter | 0.90 | 2 / 120 ms |
+| Master limiter | 0.92 | 2.5 / 80 ms |
+
+All retain `level=0:latency=1`. Default final trim is −1.0 dB.
+
+Intelligibility remains a priority alongside cinematic dynamics and immersion. Ducking, sidechain compression, center-driven dynamic attenuation of fronts or surrounds, and automatic ambience reduction during dialogue are excluded, including as disabled options. The center revision updates only gain and presence EQ in the five presets; classifier thresholds are retained. Neither DSP Audit nor extended `TRACE_METADATA` tags are introduced.
+
+For legacy and VHCF filenames see [Output](#output); for format verification, True Peak and retries see [Post-processing checks](#post-processing-checks). The analyzer's batch invokes the main processor; the Atmos preparer retains names such as `film-0.mkv`.
 
 ## Final chain
 
@@ -610,7 +1001,7 @@ All limiters retain `level=0:latency=1`, without auto-level. Thresholds are line
 
 ## Final headroom before encoding
 
-By default the processor applies **−1.0 dB to all six channels after the master limiter**, before AC3/EAC3 encoding. This static trim increases codec headroom without adding scans or retries. It does not guarantee a True Peak ceiling on every source, and the quick format check does not measure True Peak.
+Static trim acts on all six channels after the master and before the codec, increasing headroom. It adds no scans or retries. The default appears in the [final chain](#final-chain); True Peak limitations are explained below.
 
 ```text
 DSP → FC/LFE limiters → join
@@ -789,8 +1180,6 @@ QUAD:
 
 The center high-pass starts at **60 Hz**, rather than the previous **102 Hz**, to avoid excessive attenuation when the AVR already applies a roughly **110 Hz** global crossover.
 
-The `to51` center uses `FC_MIX=0.28` and `FC_VOL=0.86`. QUAD retains its own tuning.
-
 With `SUR_ADAPTIVE=1`, the bed uses full-band correlation `r = E[L·R] / sqrt(E[L²]·E[R²])`, with approximately 80 ms exponential averages and division-by-zero protection. Additional gain is `0.35 + 0.65·clip(1-r, 0, 1)`: identical L/R lower the bed by about 9.1 dB; zero or negative correlation leaves it at the `SUR_BED_VOL` level. Calculation and application occur within the same filter, without a preliminary scan or added delays. The side matrix is unchanged. This does not recognize dialogue or create independent rear channels. `SUR_ADAPTIVE=0` restores a fixed bed; the option affects `to51` only.
 
 ## Final chain
@@ -903,7 +1292,7 @@ This changes only the bed; center and other settings remain unchanged. Output na
 
 ## Upmix checks
 
-Use `bash -n stereo251_upmix_psycho.sh` for syntax checking. The upmixer runs its own full-duration True Peak check and optional retry on generated candidates, without comparing duration or channel identity to the source. Also check channel routing, A/V sync and preset behavior by listening to real material.
+There is no dedicated upmix regression test; available analyzer and 5.1 processor tests are listed under [local verification](#local-verification-and-cost). Use `bash -n stereo251_upmix_psycho.sh` for syntax checking. True Peak checks, retries and their limits are described in the [upmix chain](#final-chain-1). Check routing, A/V sync and preset behavior by listening to real material.
 
 ---
 
@@ -1466,6 +1855,8 @@ The main scripts use:
 - `s`: overwrite this file;
 - `n`: skip;
 - `t`: overwrite subsequent files too.
+
+In analyzer-generated batches, `t` also applies across separate commands and different presets, until that batch ends. The choice is not retained for later runs. Batches created before this fix must be regenerated with the updated analyzer.
 
 In noninteractive sessions, existing outputs are normally skipped.
 
