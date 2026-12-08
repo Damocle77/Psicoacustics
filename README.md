@@ -21,7 +21,7 @@ Suite di script **Bash AWK + FFmpeg** per analizzare, correggere e trasformare t
 - [Quick Start](#quick-start-comandi-manuali)
 - [1. Analyzer: analisi e classificazione 5.1](#1-audio_analyzer_psychosh)
 - [2. Aegis / Sonar / Wide / Aura / Voiceita: processing 5.1](#2-aegis_sonar_wide_aura_voice_psychosh)
-- [Adaptive Bass Control](#adaptive-bass-control-abc)
+- [ABC (Adaptive Bass Control)](#adaptive-bass-control-abc)
 - [VHCF: fondamenti scientifici e validazione](#vhcf-fondamenti-scientifici-e-validazione)
 - [3. Upmix stereo → 5.1](#3-stereo251_upmix_psychosh)
 - [4. ASMR / VR: processing per cuffie](#4-asmr_vr_intimate_psychosh)
@@ -35,7 +35,7 @@ Suite di script **Bash AWK + FFmpeg** per analizzare, correggere e trasformare t
 
 La filosofia è semplice: **misurare prima, processare dopo**. Il classificatore dell'analyzer misura scena full-band, prominenza della voce, mascheramento, width e comportamento temporale dei surround; sceglie quindi il preset per-file più adatto e può generare un batch riproducibile. Gli altri script coprono upmix stereo, preparazione Atmos/EAC3 e processing binaurale per cuffie.
 
-L'architettura separa quattro responsabilità: l'**analyzer** è un classificatore euristico adattivo basato sulle metriche del segnale; **VHCF** applica un trattamento deterministico degli indizi spettrali di elevazione derivati da misurazioni HRTF reali; **ABC** sceglie attenuazioni adattive ma statiche per file degli eccessi energetici dei bassi; il **processore DSP** applica in modo riproducibile i trattamenti selezionati. Il sistema non riconosce oggetti sonori, non usa intelligenza artificiale per il rendering spaziale e non ricostruisce oggetti Atmos.
+L'architettura separa quattro responsabilità: l'**analyzer** è un classificatore euristico adattivo basato sulle metriche del segnale; **VHCF** applica un trattamento deterministico degli indizi spettrali di elevazione derivati da misurazioni HRTF reali; **ABC** sceglie attenuazioni adattive ma statiche per file degli eccessi energetici dei bassi e un sostegno condizionale del centrale; il **processore DSP** applica in modo riproducibile i trattamenti selezionati. Il sistema non riconosce oggetti sonori, non usa intelligenza artificiale per il rendering spaziale e non ricostruisce oggetti Atmos.
 
 La taratura 5.1 è pensata per un impianto domestico con frontali, centrale e surround compatti, tutti configurati **Small** con crossover AVR unico intorno a **110 Hz**, uno o due subwoofer attivi gestiti dall'AVR, ascolto medio/basso e priorità all'intelligibilità della voce in generale ed italiana in particolare.
 
@@ -305,17 +305,33 @@ Compatibilità: resta accettato il vecchio ordine `<file|directory|""> [codec] [
 
 ## Diagnostica LFE e bassi
 
-Le misure LFE e dei bassi alimentano la diagnostica e Adaptive Bass Control, descritto sotto.
+Le misure LFE e dei bassi alimentano la diagnostica e ABC (Adaptive Bass Control), descritto sotto.
 
 La stessa decodifica integrale misura l'energia a **20–120 Hz** in finestre coincidenti da **0,5 secondi**. La diagnostica LFE comprende RMS attivo, P95, sample peak full-band, somma delle energie basse dei cinque principali, delta, durata attiva e persistenza sopra le soglie descrittive di delta −6/−2 dB.
 
 La diagnostica dei bassi complessivi confronta l'energia bassa dei cinque principali più quella LFE pesata per 10 (+10 dB solo nella misura) con l'energia a **250–5000 Hz** dei cinque principali. Il report mostra RMS, delta, P95, persistenza sopra +6 dB e durata valida. Queste stime energetiche non simulano fase, crossover AVR, calibrazione o acustica della stanza; ABC può applicare le sole attenuazioni conservative descritte sotto.
 
-La cache conserva le metriche validate, comprese le statistiche temporali dei surround; le decisioni sui preset vengono ricalcolate a ogni esecuzione. Il consolidamento della precisione temporale conserva la chiave e lo schema V2: le cache V2 valide restano riutilizzabili. I file cache già presenti restano sul disco.
+La cache conserva le metriche validate, comprese le statistiche temporali dei surround; le decisioni sui preset vengono ricalcolate a ogni esecuzione. Il consolidamento della precisione temporale conserva la chiave e lo schema corrente: le cache valide restano riutilizzabili. I file cache già presenti restano sul disco.
 
-## Adaptive Bass Control (ABC)
+<a id="adaptive-bass-control-abc"></a>
 
-ABC sceglie attenuazioni statiche per file, senza compressione, modulazione durante le scene o normalizzazione loudness. Le misure sono proxy energetici, non una simulazione di stanza, fase, crossover AVR o YPAO.
+## ABC (Adaptive Bass Control)
+
+Il sostegno adattivo del canale centrale fa parte di ABC (Adaptive Bass Control) e ne condivide la denominazione. L'extra è statico per file, da 0 a **+0,50 dB**, aggiuntivo al guadagno nominale FC del preset e applicato dopo lo shelf mains, prima del limiter FC.
+
+Il calcolo automatico richiede forte dominanza LFE (profilo `LFE_DOMINANT` o `COMBINED`), layout e safety validi, RMS FC nella banda 250–5000 Hz almeno −60 dBFS e delta FC full-band compreso tra −9 e 0 dB. La severità LFE è `S(requested_l;1.25,1.50)`, ricavata dalla forza grezza **prima** della ripartizione del budget e della quantizzazione, e trasferita direttamente al calcolo FC. Il fattore vocale è `S(-VoiceDelta;4.5,7.5)`, conservando la progressione tra −4,5 e −7,5 dB.
+
+```text
+LFE_severity = S(requested_l;1.25,1.50)
+VoiceEvidence = S(-VoiceDelta;4.5,7.5)
+FC_extra = floor(100 * 0.50 * LFE_severity * VoiceEvidence) / 100
+```
+
+MAINS_EXCESS senza dominanza LFE, forza LFE grezza fino a 1,25 dB inclusi, voce adeguata, silenzio, dati mancanti o safety negativa producono extra zero. Il massimo +0,50 dB richiede entrambi i fattori a 1. VoiceMask (`SUR − FC`, soglia diagnostica esistente −1,5 dB) resta diagnostico: non misura il deficit rispetto ai frontali. Usare `max(VoiceEvidence, MaskEvidence)` potrebbe dare extra con voce adeguata e soli surround forti; un prodotto con MaskEvidence sopprimerebbe invece il sostegno per deficit reali con surround discreti. Per questo VoiceMask non modifica il guadagno. Sono soglie empiriche: le misure non isolano il parlato e il guadagno riguarda tutto il canale centrale.
+
+Il batch e il comando suggerito trasferiscono `--fc-extra <dB>`; il processore diretto usa zero se omesso. **VOICEITA applica sempre extra FC zero**, anche se passato esplicitamente; il log riporta il valore effettivo. La validazione CLI resta attiva anche per i valori ignorati. `BASS_CONTROL=off` azzera anche l'extra FC dopo la validazione CLI. I vecchi batch conservano il comportamento precedente. Le raccomandazioni si ricalcolano dalle metriche esistenti, anche su cache HIT, senza cambiare `ANALYZER_CACHE_SCHEMA` o i 69 campi. Rigenerare il batch con l'analyzer aggiornato e usare il processore aggiornato per includere il sostegno FC.
+
+ABC sceglie attenuazioni dei bassi e sostegno FC statici per file, senza compressione, modulazione durante le scene o normalizzazione loudness. Le misure sono proxy energetici, non una simulazione di stanza, fase, crossover AVR o YPAO.
 
 La stessa decodifica raccoglie finestre sincronizzate da 500 ms per bassi complessivi, bassi dei soli cinque mains (FL/FR/FC/SL/SR) e sottobande **20-40, 40-80 e 80-120 Hz**. Le bande usano HPF/LPF Butterworth del secondo ordine: si sovrappongono e non sono una partizione a taglio netto. Il riferimento è l'energia dei cinque mains a 250-5000 Hz, con gate assoluto e relativo. I delta delle sottobande sono rapporti rispetto a questo riferimento, non il confronto LFE/mains. LFE +10 dB è usato esclusivamente nel proxy dei bassi complessivi; le sottobande LFE sono riportate senza tale ponderazione.
 
@@ -328,18 +344,18 @@ m = 1.5 * max(S(MainsDelta;4,10), S(MainsP95;14,20))
         * S(MainsPersistence;0.15,0.45)
         * max_bande S(MainsBandDelta;0,4)
 l = 1.5 * S(LfeDelta;0,6) * S(VeryHot;0.50,0.90) * S(TotalBassDelta;6,10)
-extra_LFE = 1.0 * S(l;1.25,1.50)   # usare l prima della ripartizione
+extra_LFE = 1.5 * S(l;1.25,1.50)   # usare l prima della ripartizione
 se m+l > 1.5: ridurre m e l proporzionalmente nel budget base di 1.5
 l = l + extra_LFE                 # solo dopo la ripartizione base
 ```
 
-Persistenza mains = frazione del tempo valido con delta oltre +6 dB. Ogni ramo richiede almeno **10 secondi** e **5%** della durata analizzata di finestre affidabili proprie. Il budget base condiviso resta **1,50 dB**, con la stessa ripartizione proporzionale: l'estensione LFE non modifica i trim mains già allocati. Dopo la ripartizione si aggiunge al solo LFE un margine da 0 a **1,00 dB**, calcolato dalla sua forza grezza prima del budget: zero fino a 1,25 dB, crescita smoothstep fino a 1,50 dB. Si quantizzano per difetto a 0,01 dB e si applica il segno negativo: nessun boost, somma delle attenuazioni mai oltre **2,50 dB**. Le costanti `ABC_*` centralizzano questa taratura empirica, da verificare all'ascolto.
+Persistenza mains = frazione del tempo valido con delta oltre +6 dB. Ogni ramo richiede almeno **10 secondi** e **5%** della durata analizzata di finestre affidabili proprie. Il budget base condiviso resta **1,50 dB**, con la stessa ripartizione proporzionale: l'estensione LFE non modifica i trim mains già allocati. Dopo la ripartizione si aggiunge al solo LFE un margine da 0 a **1,50 dB**, calcolato dalla sua forza grezza prima del budget: zero fino a 1,25 dB, crescita smoothstep fino a 1,50 dB. Si quantizzano per difetto a 0,01 dB e si applica il segno negativo: nessun boost dei bassi, somma delle attenuazioni mai oltre **3,00 dB**. Le costanti `ABC_*` centralizzano questa taratura empirica, da verificare all'ascolto.
 
-**Taratura LFE del 3 dicembre 2026:** `ABC_TOTAL_DELTA_FULL=10.0` mantiene la conferma energetica introdotta al posto di 12.0. Il margine selettivo LFE passa da 0,50 a 1,00 dB: `ABC_MAX_TRIM_DB=1.50` per il budget base, `ABC_TOTAL_MAX_TRIM_DB=2.50` per il totale e `ABC_LFE_EXTRA_START=1.25`. Nella fixture numerica con LFE Delta +5,788 dB, VERY_HOT 89,5231% e Bass Delta +9,937 dB, il trim LFE è **−2,49 dB** (prima −1,99 con margine 0,50 dB); mains senza eccesso indipendente restano a **0,00 dB**. I casi con forza grezza LFE fino a 1,25 dB restano invariati rispetto alla curva a 10,0. Anche nei casi combinati l'estensione cambia soltanto il LFE, preservando il trim mains già allocato. A saturazione: solo LFE 0,00/−2,50 dB, solo mains −1,50/0,00 dB, combinato −0,75/−1,75 dB (mains/LFE). Non usa titoli né nuove misure. Cache V2 valida riutilizzabile; rigenerare il batch per aggiornare i trim salvati.
+**Taratura LFE:** `ABC_MAX_TRIM_DB=1.50` conserva il budget base e il limite mains; `ABC_TOTAL_MAX_TRIM_DB=3.00` porta il margine selettivo LFE a 1,50 dB. `ABC_LFE_EXTRA_START=1.25` e `ABC_TOTAL_DELTA_FULL=10.0` restano invariati. A saturazione (mains/LFE): solo LFE 0,00/−3,00 dB, solo mains −1,50/0,00 dB, combinato −0,75/−2,25 dB. La fixture con LFE Delta +5,788 dB, VERY_HOT 89,5231% e Bass Delta +9,937 dB produce 0,00/−2,98 dB. Cache valide riutilizzabili; rigenerare il batch per aggiornare i valori salvati.
 
-Il report mostra persistenze/coperture in percentuale, sottobande a due decimali e durate `hh:mm:ss.sss`; cache e calcoli conservano la precisione interna. Distingue il **limite massimo consentito di 2,50 dB** dai trim calcolati, mostra il budget base di 1,50 dB, spiega copertura e fattori delle curve e segnala la ripartizione proporzionale e l'estensione LFE effettivamente calcolata. Le percentuali dei fattori indicano la forza della curva, non la persistenza misurata.
+Il report mostra persistenze/coperture in percentuale, sottobande a due decimali e durate `hh:mm:ss.sss`; cache e calcoli conservano la precisione interna. Distingue il **limite massimo consentito di 3,00 dB** dai trim calcolati, mostra il budget base di 1,50 dB, spiega copertura e fattori delle curve e segnala la ripartizione proporzionale e l'estensione LFE effettivamente calcolata. Le percentuali dei fattori indicano la forza della curva, non la persistenza misurata.
 
-Per ogni preset sicuro stampa un **comando Bash manuale pronto da copiare**, con percorso del processore protetto, preset per-file, entrambi i trim espliciti e `--` prima del nome file. Il comando usa la modalità auto/off dell'analisi ed eredita `HEIGHT_ENGINE` (default legacy); per VHCF si può anteporre `HEIGHT_ENGINE=vhcf`. Il solo argomento `vhcf` non attiva ABC. Con `run=no` il comando è soltanto suggerito: nessun batch viene creato o aggiornato e nessun audio viene elaborato. Nessun comando è suggerito quando safety, layout o preset non sono confermati.
+Per ogni preset sicuro stampa un **comando Bash manuale pronto da copiare**, con percorso del processore protetto, preset per-file, entrambi i trim ed extra FC espliciti e `--` prima del nome file. Il comando usa la modalità auto/off dell'analisi ed eredita `HEIGHT_ENGINE` (default legacy); per VHCF si può anteporre `HEIGHT_ENGINE=vhcf`. Il solo argomento `vhcf` non attiva ABC. Con `run=no` il comando è soltanto suggerito: nessun batch viene creato o aggiornato e nessun audio viene elaborato. Nessun comando è suggerito quando safety, layout o preset non sono confermati.
 
 | Profilo | Risultato |
 |---|---|
@@ -351,9 +367,9 @@ Per ogni preset sicuro stampa un **comando Bash manuale pronto da copiare**, con
 
 I gate di sicurezza e l'esclusione INCONCLUSIVE del classificatore restano attivi. Assenza di LFE non impedisce una decisione mains se le sue misure sono affidabili. La raccomandazione viene ricalcolata anche su cache HIT; `off` mostra la raccomandazione ma trasferisce zero al batch.
 
-**Migrazione da V1:** la cache V2 usa una chiave/schema distinta e **69 campi**, di cui i primi 50 conservano le metriche storiche. Le cache precedenti alla V2 restano sul disco ma richiedono una nuova analisi completa. Rigenerare `run_processing.sh` per ricevere le raccomandazioni V2 e `--mains-bass-trim`; le vecchie misure V1 non bastano a predire i trim V2.
+**Compatibilità delle cache storiche:** lo schema a **69 campi** conserva nei primi 50 le metriche storiche. Le vecchie cache prive delle misure mains e delle sottobande restano sul disco, ma richiedono una nuova analisi completa. Rigenerare `run_processing.sh` per ricevere le raccomandazioni ABC e `--mains-bass-trim`; le sole misure storiche non bastano a predire i trim attuali. Le cache valide con lo schema corrente restano riutilizzabili.
 
-**Precisione temporale V2:** le nuove durate LFE e bassi/mains sono salvate a 9 decimali. I confronti ABC e la validazione della copertura mains ricostruiscono i campioni interi a 48 kHz, anche dalle durate surround a 6 decimali. Le cache V2 già scritte sono compatibili: per durate storiche a 3 decimali si considera l'errore di arrotondamento massimo di 24 campioni; la tolleranza delle frazioni resta 0,000002. La correzione temporale non modifica schema o taratura; la successiva taratura LFE descritta sopra mantiene la stessa cache. Causa, riproduzione e regressioni in [ABC_V2_VALIDATION.md](tests/ABC_V2_VALIDATION.md).
+**Precisione temporale corrente:** le nuove durate LFE e bassi/mains sono salvate a 9 decimali. I confronti ABC e la validazione della copertura mains ricostruiscono i campioni interi a 48 kHz, anche dalle durate surround a 6 decimali. Le cache già scritte sono compatibili: per durate storiche a 3 decimali si considera l'errore di arrotondamento massimo di 24 campioni; la tolleranza delle frazioni resta 0,000002. La correzione temporale non modifica schema o taratura; la successiva taratura LFE descritta sopra mantiene la stessa cache. Causa, riproduzione e regressioni in [Verifiche ABC](tests/ABC_V2_VALIDATION.md).
 
 ```bash
 BASS_CONTROL=auto ./audio_analyzer_psycho.sh eac3 no 768k si "film.mkv"
@@ -367,11 +383,11 @@ bash ./run_processing.sh vhcf
 BASS_CONTROL=off bash ./run_processing.sh vhcf
 ```
 
-**Compatibilità:** `--bass-trim` conserva il comportamento storico dello shelf sui sei canali, così i vecchi batch continuano a funzionare. È alternativo a `--mains-bass-trim`, anche con `off`. Shelf mains e shelf storico accettano da −1,50 a 0 dB; `--lfe-trim` da −2,50 a 0 dB. In `auto` la somma non supera 2,50 dB, ma quando è presente `--bass-trim` conserva il limite storico di 1,50 dB, anche se il valore dello shelf è zero. La CLI valida i limiti numerici dei trim espliciti; soltanto l'analyzer decide l'estensione automatica dalle metriche. Opzioni duplicate, incomplete e valori non validi sono rifiutati anche in `off`; i valori validi in `off` vengono azzerati e il limite cumulativo non si applica. `run=no` conserva il batch esistente e non elabora audio.
+**Compatibilità:** `--bass-trim` conserva il comportamento storico dello shelf sui sei canali, così i vecchi batch continuano a funzionare. È alternativo a `--mains-bass-trim`, anche con `off`. Shelf mains e shelf storico accettano da −1,50 a 0 dB; `--lfe-trim` da −3,00 a 0 dB. In `auto` la somma non supera 3,00 dB, ma quando è presente `--bass-trim` conserva il limite storico di 1,50 dB, anche se il valore dello shelf è zero. La CLI valida i limiti numerici dei trim espliciti; soltanto l'analyzer decide l'estensione automatica dalle metriche. Opzioni duplicate, incomplete e valori non validi sono rifiutati anche in `off`; i valori validi in `off` vengono azzerati e il limite cumulativo non si applica. `run=no` conserva il batch esistente e non elabora audio.
 
-Il low-shelf resta `bass=f=100:t=q:w=0.5:g=<dB>`, sui cinque segnali finali mains dopo i preset e prima dei limiter. LFE Trim resta `volume=<dB>dB` prima del limiter LFE. I due percorsi sono separati; il master condiviso può comunque produrre effetti indiretti sui canali quando interviene. Con tutti i trim zero o `off` non vengono aggiunti filtri ABC, neppure guadagni unitari.
+Il low-shelf resta `bass=f=100:t=q:w=0.5:g=<dB>`, sui cinque segnali finali mains dopo i preset e prima dei limiter. LFE Trim resta `volume=<dB>dB` prima del limiter LFE. I due percorsi sono separati; il master condiviso può comunque produrre effetti indiretti sui canali quando interviene. Con tutti i trim e l'extra FC a zero o con `off` non vengono aggiunti filtri ABC, neppure guadagni unitari.
 
-Le verifiche correnti sono in [ABC_V2_VALIDATION.md](tests/ABC_V2_VALIDATION.md) e [test_abc.py](tests/test_abc.py); [ABC_VALIDATION.md](tests/ABC_VALIDATION.md) descrive la precedente V1. Il confronto VHCF è indipendente dall'ABC, descritto in [COMPARISON.md](tools/vhcf/COMPARISON.md).
+Le verifiche correnti sono in [Verifiche ABC](tests/ABC_V2_VALIDATION.md), [test_abc.py](tests/test_abc.py), [sostegno FC](tests/test_abc_fc.py) e [regressione temporale](tests/test_abc_v2_timing.py); [ABC_VALIDATION.md](tests/ABC_VALIDATION.md) documenta le verifiche storiche. Il confronto VHCF è indipendente dall'ABC, descritto in [COMPARISON.md](tools/vhcf/COMPARISON.md).
 
 
 ## Cache e avanzamento
@@ -391,7 +407,7 @@ ANALYZER_CACHE_DIR=/percorso/cache ./audio_analyzer_psycho.sh eac3 no 768k si ""
 `ANALYZER_CACHE=0` disattiva la cache; l'intervallo di avanzamento predefinito è
 10 secondi. Eliminare `.clearvoice_analyzer_cache` forza un ricalcolo completo.
 
-Per aggiornare i trim già scritti nel batch, rigenerare `run_processing.sh` con `run=si`; `run=no` lascia intatto un batch esistente. Il consolidamento temporale non invalida le cache V2 e conserva la compatibilità di `--bass-trim`.
+Per aggiornare i trim già scritti nel batch, rigenerare `run_processing.sh` con `run=si`; `run=no` lascia intatto un batch esistente. Il consolidamento temporale non invalida le cache e conserva la compatibilità di `--bass-trim`.
 
 Con `run=no`, un eventuale `run_processing.sh` già esistente **non viene sovrascritto né cancellato**.
 

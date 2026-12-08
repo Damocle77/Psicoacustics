@@ -19,7 +19,7 @@ set -uo pipefail
 # │                                                                                 │
 # │   sicurezza -> evidenza temporale -> SONAR -> WIDE -> AURA -> AEGIS.            │
 # │   Campione insufficiente/disaccordo irrisolto -> INCONCLUSIVE, nessun comando.  │
-# │   Voce debole/mascherata e provenienza Atmos restano diagnostiche.              │
+# │   VoiceMask e Atmos restano diagnostici; il deficit voce guida ABC FC.         │
 # │   Le misure RMS dei canali vengono raccolte in un solo passaggio FFmpeg.        │
 # │   Decodifica AC3/EAC3 con DRC Dolby disattivata, come nel processore.           │
 # │                                                                                 │
@@ -30,7 +30,7 @@ set -uo pipefail
 # - L'analyzer misura e sceglie il preset; run=si genera il batch senza avviarlo.
 # - Eseguire poi: bash ./run_processing.sh [legacy|vhcf].
 # - Il batch trasferisce i trim ABC per-file; il processore diretto non legge la cache.
-# - Nell'uso diretto specificare --mains-bass-trim e --lfe-trim; default entrambi zero.
+# - Uso diretto ABC: --mains-bass-trim, --lfe-trim e --fc-extra; default tutti zero.
 # - legacy e' il default del processore se HEIGHT_ENGINE non e' esportato.
 # - vhcf applica AEGIS 70% diretto / 30% FIR e SONAR 50% diretto / 50% FIR.
 # - I pesi sono fissi e sperimentali; WIDE, AURA e VOICEITA ignorano il motore.
@@ -118,6 +118,8 @@ PARAMETRI:
 NOTA ABC (Adaptive Bass Control):
 La scelta del motore legacy o vhcf è indipendente da ABC.
 Per disattivare ABC impostare BASS_CONTROL=off.
+Il sostegno adattivo FC fa parte di ABC: il batch trasferisce --fc-extra (0..+0.50 dB).
+Senza parametro esplicito il processore usa extra FC zero; i vecchi batch restano validi.
 
 ESEMPI:
   ./audio_analyzer_psycho.sh eac3 no 768k si "film.mkv"
@@ -274,14 +276,18 @@ BASS_REFERENCE_GATE_DB=-60.0
 BASS_RELATIVE_GATE_DB=30.0
 BASS_HOT_DB=6.0
 
-# ABC V2: curve empiriche continue, misure mains senza LFE.
+# ABC: curve empiriche continue, misure mains senza LFE.
 # Budget conservativo condiviso; nessuna modulazione durante il film.
 ABC_MIN_VALID_SECONDS=10.0
 ABC_MIN_VALID_RATIO=0.05
 ABC_COVERAGE_TOLERANCE=0.000002
 ABC_MAX_TRIM_DB=1.50
 # Il budget base resta invariato; il margine extra e' riservato al solo LFE.
-ABC_TOTAL_MAX_TRIM_DB=2.50
+ABC_TOTAL_MAX_TRIM_DB=3.00
+ABC_FC_MAX_EXTRA_DB=0.50
+ABC_FC_DEFICIT_START=-4.5
+ABC_FC_DEFICIT_FULL=-7.5
+ABC_FC_RMS_GATE=-60.0
 ABC_LFE_EXTRA_START=1.25
 ABC_MAINS_DELTA_START=4.0
 ABC_MAINS_DELTA_FULL=10.0
@@ -430,6 +436,7 @@ GLOBAL_TEMPORAL_ASSESSMENT_VALUES=()
 GLOBAL_ABC_PROFILE_VALUES=()
 GLOBAL_ABC_BASS_VALUES=()
 GLOBAL_ABC_LFE_VALUES=()
+GLOBAL_ABC_FC_VALUES=()
 
 # ────────────────────────────────────────────────────────────────────────────────
 # Raccolta file
@@ -799,7 +806,7 @@ classify_preset() {
 
 # Input: delta/P95/persistenza e copertura mains, evidenza/copertura LFE,
 # delta bassi totali, durata analizzata, safety e delta delle tre sottobande mains.
-# Output: profilo|mains trim|LFE trim|mains delta|motivo.
+# Output: profilo|mains trim|LFE trim|mains delta|motivo|severita LFE grezza.
 # Nessuna decodifica o decisione persistita: si richiama anche dopo cache HIT.
 classify_abc() {
   # mains delta/P95/persistenza/secondi/frazione, LFE delta/VERY_HOT/secondi/
@@ -823,7 +830,7 @@ classify_abc() {
     function fraction(v) {return v>=0 && v<=1}
     function abs(v) {return v<0?-v:v}
     # A 48 kHz, sei o piu decimali ricostruiscono il campione esatto.
-    # Le cache V2 storiche a tre decimali hanno un errore massimo di 24 campioni.
+    # Le cache storiche a tre decimali hanno un errore massimo di 24 campioni.
     function samples(t) {return int(t*48000+0.5)}
     function duration_slack(t) {return t ~ /^[0-9]+\.[0-9][0-9][0-9]$/ ? 24 : 0}
     function time_consistent(s,r,d,n,total,slack) {
@@ -857,7 +864,8 @@ classify_abc() {
           if(lc && $6!="-inf" && $10!="-inf")
             l=cap*ramp($6,ld0,ld1)*ramp($7,lt0,lt1)*ramp($10,bd0,bd1)
           requested_m=m; requested_l=l
-          extra=(totalcap-cap)*ramp(l,extra_start,cap)
+          severity=ramp(requested_l,extra_start,cap)
+          extra=(totalcap-cap)*severity
           if(m+l>cap) {scale=cap/(m+l); m*=scale; l*=scale}
           # Prima preserva esattamente i mains allocati nel budget base.
           # Poi aggiunge solo al LFE, usando la sua evidenza prima del budget.
@@ -878,8 +886,35 @@ classify_abc() {
             extra,requested_l,extra_start,totalcap-cap)
         }
       }
-      printf "%s|%.2f|%.2f|%s|%s\n",profile,(m>0?-m:0),(l>0?-l:0),($1=="-inf"?"N/A":$1),reason
+      printf "%s|%.2f|%.2f|%s|%s|%.17g\n",profile,(m>0?-m:0),(l>0?-l:0),($1=="-inf"?"N/A":$1),reason,severity+0
     }' <<<"$values"
+}
+
+# Sostegno statico FC integrato in ABC: metriche gia misurate, mai salvato in cache.
+# Argomenti: profilo ABC, severita LFE grezza, delta voce FC/front, RMS voce FC,
+# delta FC full-band, safety. Nessun extra con centro forte/muto o dati incerti.
+# FC_extra = 0.50 * severita LFE * smoothstep(deficit voce;4.5,7.5).
+# VoiceMask (SUR-FC, soglia diagnostica VOICE_MASK_GATE) non sostituisce il
+# deficit FC/front: un OR favorirebbe anche un FC adeguato con soli SUR forti.
+classify_abc_fc() {
+  LC_ALL=C awk -v profile="$1" -v severity="$2" -v voice="$3" \
+    -v rms="$4" -v full="$5" -v safe="$6" -v cap="$ABC_FC_MAX_EXTRA_DB" \
+    -v start="$ABC_FC_DEFICIT_START" -v end="$ABC_FC_DEFICIT_FULL" \
+    -v gate="$ABC_FC_RMS_GATE" 'BEGIN {
+      valid=(profile=="LFE_DOMINANT" || profile=="COMBINED")
+      values[1]=severity; values[2]=voice; values[3]=rms; values[4]=full
+      for(i=1;i<=4;i++) {
+        v=values[i]
+        if(v !~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$/ ||
+           (v+0)-(v+0)!=0) valid=0
+      }
+      gain=0
+      if(valid && safe=="1" && severity>0 && severity<=1 && rms>=gate && full>=-9 && full<=0) {
+        t=(start-voice)/(start-end); if(t<0)t=0; if(t>1)t=1
+        gain=int(cap*t*t*(3-2*t)*severity*100+0.00000001)/100
+      }
+      printf "%.2f\n",gain
+    }'
 }
 
 # Solo presentazione: nessun valore formattato torna nel classificatore/cache.
@@ -947,7 +982,7 @@ is_valid_metrics_record() {
          $44>$41*0.5+0.000001 || $44<=($41-1)*0.5) exit 1
     }' <<<"$record" || return 1
 
-  # V2: sette metriche mains + tre sottobande (mains/LFE RMS e delta).
+  # Cache: sette metriche mains + tre sottobande (mains/LFE RMS e delta).
   for i in {50..68}; do
     value="${fields[$i]}"
     [[ "$value" == "-inf" ]] || is_finite_db "$value" || return 1
@@ -1196,7 +1231,7 @@ measure_bass_windows() {
       if(!active || bp<=0) {printf "-inf|-inf|-inf|-inf|0.000000|%.9f|%.6f\n",active/48000,active/total; exit}
       for(b=lo;b<=hi;b++) {cumulative+=hist[b]; if(cumulative>=.95*active) {p95=b/10; break}}
       # Conservare la precisione disponibile per ABC; arrotondare solo nel report.
-      # Sette campi per ciascuna misura totale/mains; cache V2 distinta.
+      # Sette campi per ciascuna misura totale/mains; cache corrente distinta.
       printf "%.17f|%.17f|%.17f|%.1f|%.17f|%.9f|%.17f\n",db(bp/active),db(rp/active),db(bp/rp),p95,persistent/active,active/48000,active/total
     }
   ' "$1"
@@ -1211,7 +1246,7 @@ measure_bass_windows() {
 #
 # Astats full-band raccoglie anche il peak LFE; il ramo bassi emette solo
 # RMS per-canale e numero di campioni delle finestre.
-# Output V2: 15 storiche | 10 LFE | 7 bassi | 18 temporali | 7 mains | 12 sottobande.
+# Output corrente: 15 storiche | 10 LFE | 7 bassi | 18 temporali | 7 mains | 12 sottobande.
 # ────────────────────────────────────────────────────────────────────────────────
 # Un solo ramo full-band: otto canali nella stessa frame (FL/FR/FC/LFE/SL/SR/M/S).
 # Statistiche compatte, O(finestre), mai PCM. Percentili nearest-rank pesati,
@@ -1681,8 +1716,8 @@ scan_delta() {
     preset_reason="${preset_reason} (borderline sbilanciamento)"
   fi
 
-  local abc_safe=0 abc_profile abc_bass abc_lfe abc_mains_delta abc_reason abc_result
-  local abc_batch_bass="0.00" abc_batch_lfe="0.00"
+  local abc_safe=0 abc_profile abc_bass abc_lfe abc_mains_delta abc_reason abc_result abc_lfe_severity
+  local abc_batch_bass="0.00" abc_batch_lfe="0.00" abc_batch_fc="0.00" abc_fc abc_voice_delta
   if (( forced_preset == 0 )) && [[ "$preset" != "INCONCLUSIVE" ]]; then
     case "$layout" in "5.1(side)"|"5.1"|"5.1(back)") abc_safe=1 ;; esac
   fi
@@ -1692,9 +1727,17 @@ scan_delta() {
     "$analyzed_seconds" "$abc_safe" "$band_low_md" "$band_mid_md" "$band_high_md") || {
     warn "Classificazione ABC fallita. Batch non aggiornato."; return 1;
   }
-  IFS='|' read -r abc_profile abc_bass abc_lfe abc_mains_delta abc_reason <<<"$abc_result"
+  IFS='|' read -r abc_profile abc_bass abc_lfe abc_mains_delta abc_reason abc_lfe_severity <<<"$abc_result"
+  # Il sostegno usa il delta non arrotondato e richiede un FC realmente misurato.
+  abc_voice_delta="N/A"
+  if [[ -n "$delta_voice" ]]; then
+    abc_voice_delta=$(LC_ALL=C awk -v fc="$vfc_math" -v fl="$vfl_math" -v fr="$vfr_math" \
+      'BEGIN {front=10*log((10^(fl/10)+10^(fr/10))/2)/log(10); printf "%.9f",fc-front}')
+  fi
+  abc_fc=$(classify_abc_fc "$abc_profile" "$abc_lfe_severity" "$abc_voice_delta" \
+    "$rms_vfc" "$delta_fc" "$abc_safe") || { warn "Calcolo FC ABC fallito. Batch non aggiornato."; return 1; }
   if [[ "$BASS_CONTROL" == "auto" ]]; then
-    abc_batch_bass="$abc_bass"; abc_batch_lfe="$abc_lfe"
+    abc_batch_bass="$abc_bass"; abc_batch_lfe="$abc_lfe"; abc_batch_fc="$abc_fc"
   fi
 
   # La cache conserva solo le misure; ABC si ricalcola a ogni esecuzione.
@@ -1729,6 +1772,7 @@ scan_delta() {
   GLOBAL_ABC_PROFILE_VALUES+=("$abc_profile")
   GLOBAL_ABC_BASS_VALUES+=("$abc_batch_bass")
   GLOBAL_ABC_LFE_VALUES+=("$abc_batch_lfe")
+  GLOBAL_ABC_FC_VALUES+=("$abc_batch_fc")
 
   # Display dei risultati per il file, con colori e descrizioni. Se alcune metriche non sono misurabili, le segnalo come N/A. Se il preset è stato forzato, mostro comunque il preset forzato ma con la descrizione che indica la ragione.
   ok "Risultati Classifier per: $f"
@@ -1750,7 +1794,9 @@ scan_delta() {
   info "Bass Delta: $bass_display_delta dB | P95 delta: $bass_display_p95 dB | persistenza: ${bass_display_persistence}%"
   info "Finestre valide: $(report_value "$bass_seconds" duration) | copertura: $(report_value "$bass_ratio" percent)"
   echo ""
-  info "ADAPTIVE BASS CONTROL (ABC)"
+  info "ABC (Adaptive Bass Control)"
+  LC_ALL=C printf '  ABC: %s | Mains: %s dB | LFE: %s dB | FC extra: %+.2f dB (raccomandazioni)\n' \
+    "$abc_profile" "$abc_bass" "$abc_lfe" "$abc_fc"
   printf '  Mode: %s\n' "${BASS_CONTROL^^}"
   if [[ "$abc_mains_delta" == "N/A" ]]; then
     printf '  Mains Bass Delta: N/A\n'
@@ -1767,17 +1813,17 @@ scan_delta() {
     "$ABC_MAX_TRIM_DB" "$(LC_ALL=C awk -v t="$ABC_TOTAL_MAX_TRIM_DB" -v b="$ABC_MAX_TRIM_DB" 'BEGIN {printf "%.2f",t-b}')" "$ABC_MAX_TRIM_DB"
   printf '  Bass Profile: %s\n  Recommended Mains Bass Trim: %s dB\n  Recommended LFE Trim: %s dB\n' \
     "$abc_profile" "$abc_bass" "$abc_lfe"
-  printf '  Applied Mains Bass Trim: 0.00 dB | Applied LFE Trim: 0.00 dB (analisi: audio non elaborato)\n'
+  printf '  Applied Mains Bass Trim: 0.00 dB | Applied LFE Trim: 0.00 dB | Applied FC extra: +0.00 dB (analisi: audio non elaborato)\n'
   if [[ "$CREATE_RUN" == "si" ]]; then
-    printf '  Trim previsti nel batch: Mains=%s dB | LFE=%s dB (solo dopo esecuzione; BASS_CONTROL=off forza bypass)\n' \
-      "$abc_batch_bass" "$abc_batch_lfe"
+    LC_ALL=C printf '  Trim previsti nel batch: Mains=%s dB | LFE=%s dB | FC extra=%+.2f dB (solo dopo esecuzione; BASS_CONTROL=off forza bypass)\n' \
+      "$abc_batch_bass" "$abc_batch_lfe" "$abc_batch_fc"
   else
     printf '  run=no: comando soltanto suggerito; nessun batch creato/aggiornato, nessuna elaborazione audio.\n'
   fi
   printf '  Reason: %s\n' "${abc_reason//; /$'\n    '}"
   printf '  I fattori percentuali sopra indicano la forza delle curve, non le persistenze misurate.\n'
   printf '  Nota ABC: le correzioni vengono trasferite dal batch generato.\n'
-  printf '  Uso diretto: il processore non legge analisi/cache; specificare --mains-bass-trim e --lfe-trim (default zero). Il solo vhcf non attiva ABC.\n'
+  printf '  Uso diretto: il processore non legge analisi/cache; specificare --mains-bass-trim, --lfe-trim e --fc-extra (default zero). Il solo vhcf non attiva ABC.\n'
   printf '\n'
   echo -e "  \033[1;33mRMS MAIN: \033[0m  ${rms_main} dBFS  (media energetica FL/FR/FC)"
   echo -e "  \033[1;33mRMS SUR:  \033[0m  ${rms_sur} dBFS  (media energetica SL/SR)"
@@ -1842,9 +1888,9 @@ scan_delta() {
     local manual_processor
     manual_processor="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/aegis_sonar_wide_aura_voice_psycho.sh"
     printf '  Comando manuale suggerito (Bash, dalla directory corrente; motore da HEIGHT_ENGINE, default legacy):\n'
-    printf '  BASS_CONTROL=%q bash %q %q %q %q %q --mains-bass-trim %q --lfe-trim %q -- %q\n' \
+    printf '  BASS_CONTROL=%q bash %q %q %q %q %q --mains-bass-trim %q --lfe-trim %q --fc-extra %q -- %q\n' \
       "$BASS_CONTROL" "$manual_processor" "$BATCH_CODEC" "$BATCH_KEEP" "$BATCH_BITRATE" "${preset,,}" \
-      "$abc_batch_bass" "$abc_batch_lfe" "$f"
+      "$abc_batch_bass" "$abc_batch_lfe" "$abc_batch_fc" "$f"
   else
     printf '  Comando manuale non suggerito: safety/layout o preset non confermati.\n'
   fi
@@ -2089,10 +2135,10 @@ BATCH_OVERWRITE
         printf '# TemporalAssessment=%s\n' "${GLOBAL_TEMPORAL_ASSESSMENT_VALUES[$i]}"
   
         # Il commento conserva metriche, confidenza, alternativa e prova Atmos.
-        printf '# ABC V2 Profile=%s | MainsBassTrim=%s dB | LFETrim=%s dB\n' \
-          "${GLOBAL_ABC_PROFILE_VALUES[$i]}" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}"
-        printf '"$PROC" "$CODEC" "$KEEP" "$BITRATE" %s --mains-bass-trim %s --lfe-trim %s -- %s || BATCH_FAILURES=$((BATCH_FAILURES + 1))  # OutputAudio=5.1(side) Atmos=%s (%s) MeasuredPreset=%s | DeltaSur=%s dB | DeltaFC=%s dB | VoiceDelta=%s dB | VoiceMask=%s dB | Balance=%s dB | Width=%s dB | conf=%s alt=%s | I=%s LUFS LRA=%s LU\n' \
-          "$file_preset_lower" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}" "$escaped_path" "$file_atmos_status" "$file_source_evidence" \
+        printf '# ABC: %s | Mains: %s dB | LFE: %s dB | FC extra: +%s dB\n' \
+          "${GLOBAL_ABC_PROFILE_VALUES[$i]}" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}" "${GLOBAL_ABC_FC_VALUES[$i]}"
+        printf '"$PROC" "$CODEC" "$KEEP" "$BITRATE" %s --mains-bass-trim %s --lfe-trim %s --fc-extra %s -- %s || BATCH_FAILURES=$((BATCH_FAILURES + 1))  # OutputAudio=5.1(side) Atmos=%s (%s) MeasuredPreset=%s | DeltaSur=%s dB | DeltaFC=%s dB | VoiceDelta=%s dB | VoiceMask=%s dB | Balance=%s dB | Width=%s dB | conf=%s alt=%s | I=%s LUFS LRA=%s LU\n' \
+          "$file_preset_lower" "${GLOBAL_ABC_BASS_VALUES[$i]}" "${GLOBAL_ABC_LFE_VALUES[$i]}" "${GLOBAL_ABC_FC_VALUES[$i]}" "$escaped_path" "$file_atmos_status" "$file_source_evidence" \
           "$file_measured_preset" "${GLOBAL_METRIC_VALUES[$i]}" \
           "$file_delta_fc" "$file_delta_voice" "$file_voice_mask" "$file_balance" "$file_width" "$file_confidence" "$file_alternative" \
           "$file_loudness" "$file_lra"

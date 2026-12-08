@@ -88,8 +88,10 @@ PARAMETRI:
   preset    : aegis | sonar | wide | aura | voiceita (default: sonar).
   --        : termina le opzioni prima dei nomi file.
   --mains-bass-trim <dB>: riduce i bassi dei 5 canali principali, da -1.50 a 0.00.
-  --lfe-trim <dB>: riduce il solo LFE, da -2.50 a 0.00.
+  --lfe-trim <dB>: riduce il solo LFE, da -3.00 a 0.00.
+  --fc-extra <dB>: sostegno ABC del centrale, da 0.00 a +0.50 (default zero; ignorato in VOICEITA).
   --bass-trim <dB>: opzione precedente, riduce i bassi di tutti i 6 canali, da -1.50 a 0.00.
+    Budget totale attenuazioni 3.00 dB; con --bass-trim resta 1.50 dB.
     BASS_CONTROL=auto|off (default auto): off disattiva le correzioni ABC.
 
 MODALITA' --files:  Processa soltanto i file elencati. 
@@ -132,8 +134,9 @@ POSITIONAL=()
 BASS_TRIM_DB="0.00"
 MAINS_BASS_TRIM_DB="0.00"
 LFE_TRIM_DB="0.00"
+ABC_FC_EXTRA_DB="0.00"
 ABC_MAX_ATTENUATION_DB="1.50"
-ABC_MAX_LFE_ATTENUATION_DB="2.50"
+ABC_MAX_LFE_ATTENUATION_DB="3.00"
 BASS_CONTROL="${BASS_CONTROL-auto}"
 case "$BASS_CONTROL" in
   auto|off) ;;
@@ -142,8 +145,19 @@ esac
 abc_bass_seen=0
 abc_mains_seen=0
 abc_lfe_seen=0
+abc_fc_seen=0
 while (( $# > 0 )); do
   case "$1" in
+    --fc-extra)
+      (( $# >= 2 )) || { err "Argomento incompleto: $1"; exit 1; }
+      (( abc_fc_seen == 0 )) || { err "Opzione duplicata: $1"; exit 1; }
+      abc_value="${2/,/.}"
+      if ! [[ "$abc_value" =~ ^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)$ ]] ||
+         ! LC_ALL=C awk -v g="$abc_value" 'BEGIN { exit !(g >= 0 && g <= 0.50) }'; then
+        err "Sostegno FC ABC non valido: $2 (intervallo 0.00..+0.50 dB)"; exit 1
+      fi
+      abc_fc_seen=1; ABC_FC_EXTRA_DB="$abc_value"
+      shift 2 ;;
     --) shift; POSITIONAL+=("$@"); break ;;
     --files) POSITIONAL+=("$1"); shift ;;
     --bass-trim|--mains-bass-trim|--lfe-trim)
@@ -181,7 +195,7 @@ abc_total_max="$ABC_MAX_LFE_ATTENUATION_DB"
 # I batch storici con shelf a sei canali mantengono il loro budget originario.
 (( abc_bass_seen == 0 )) || abc_total_max="$ABC_MAX_ATTENUATION_DB"
 if [[ "$BASS_CONTROL" == "off" ]]; then
-  BASS_TRIM_DB="0.00"; MAINS_BASS_TRIM_DB="0.00"; LFE_TRIM_DB="0.00"
+  BASS_TRIM_DB="0.00"; MAINS_BASS_TRIM_DB="0.00"; LFE_TRIM_DB="0.00"; ABC_FC_EXTRA_DB="0.00"
 elif ! LC_ALL=C awk -v b="$BASS_TRIM_DB" -v m="$MAINS_BASS_TRIM_DB" -v l="$LFE_TRIM_DB" -v max="$abc_total_max" \
   'BEGIN { exit !(b+m+l >= -max) }'; then
   err "Attenuazione cumulativa ABC superiore a ${abc_total_max} dB"; exit 1
@@ -190,6 +204,7 @@ fi
 ABC_BASS_FILTER=""
 ABC_LFE_FILTER=""
 ABC_MAINS_FILTER=""
+ABC_FC_FILTER=""
 if LC_ALL=C awk -v g="$BASS_TRIM_DB" 'BEGIN { exit !(g < 0) }'; then
   # Q=0.5: risposta monotona; Q=0.707 genera overshoot per questo filtro FFmpeg.
   ABC_BASS_FILTER="bass=f=100:t=q:w=0.5:g=${BASS_TRIM_DB},"
@@ -265,6 +280,13 @@ case "$SUR_MODE" in
   aegis|sonar|wide|aura|voiceita) ;;
   *) err "Preset '$SUR_MODE' non riconosciuto. Validi: aegis, sonar, wide, aura, voiceita."; exit 1 ;;
 esac
+# VOICEITA conserva il suo sostegno nominale: nessun extra ABC, anche da CLI.
+# Il log usa ABC_FC_EXTRA_DB effettivo; i valori CLI sono gia stati validati.
+if [[ "$SUR_MODE" == "voiceita" ]]; then
+  ABC_FC_EXTRA_DB="0.00"
+elif LC_ALL=C awk -v g="$ABC_FC_EXTRA_DB" 'BEGIN { exit !(g > 0) }'; then
+  ABC_FC_FILTER="volume=${ABC_FC_EXTRA_DB}dB,"
+fi
 # Controllo codec e flag keep_orig.
 case "$OUT_CODEC" in ac3|eac3) ;; *) err "Codec deve essere ac3 o eac3"; exit 1 ;; esac
 [[ "$KEEP_ORIG" =~ ^(si|no)$ ]] || { err "Parametro 2: si|no"; exit 1; }
@@ -768,7 +790,7 @@ build_output_join_graph() {
   cat <<EOF
 [FLp]${ABC_MAINS_FILTER}aformat=channel_layouts=mono[FLf];
 [FRp]${ABC_MAINS_FILTER}aformat=channel_layouts=mono[FRf];
-[FCv]${ABC_MAINS_FILTER}alimiter=${FC_LIMITER_OPTS},aformat=channel_layouts=mono[FCf];
+[FCv]${ABC_MAINS_FILTER}${ABC_FC_FILTER:-}alimiter=${FC_LIMITER_OPTS},aformat=channel_layouts=mono[FCf];
 [LFE]aformat=channel_layouts=mono,${ABC_BASS_FILTER}${ABC_LFE_FILTER}alimiter=limit=0.90:attack=2.0:release=120:level=0:latency=1[LFEf];
 [SL_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},${ABC_MAINS_FILTER}aformat=channel_layouts=mono[SLf];
 [SR_final]equalizer=f=3200:t=q:w=1.2:g=${surround_presence_gain},${ABC_MAINS_FILTER}aformat=channel_layouts=mono[SRf];
@@ -1002,7 +1024,7 @@ for CUR_FILE in "${FILES[@]}"; do
   # Imposto il profilo preset per questo file, costruisco il filter_complex dinamicamente, e preparo il comando ffmpeg. Se il file esiste già, chiedo conferma prima di sovrascrivere.
   report_atmos_source "$CUR_FILE"
   set_preset_profile || { ((ERR_COUNT++)); continue; }
-  info "ABC V2: ${BASS_CONTROL^^} | Mains Bass Trim: ${MAINS_BASS_TRIM_DB} dB | LFE Trim: ${LFE_TRIM_DB} dB | Bass Trim legacy (6 canali): ${BASS_TRIM_DB} dB"
+  info "ABC: ${BASS_CONTROL^^} | Mains: ${MAINS_BASS_TRIM_DB} dB | LFE: ${LFE_TRIM_DB} dB | FC extra: $(LC_ALL=C printf '%+.2f' "$ABC_FC_EXTRA_DB") dB | Bass Trim legacy (6 canali): ${BASS_TRIM_DB} dB"
   OUT_FILE="${CUR_FILE%.*}_${OUT_CODEC^^}_${SUR_MODE^}.mkv"
   if [[ "$SUR_MODE" == "sonar" || "$SUR_MODE" == "aegis" ]]; then
     case "$HEIGHT_ENGINE" in
