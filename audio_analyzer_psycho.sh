@@ -114,12 +114,8 @@ PARAMETRI:
   bitrate : Default automatico: AC3  = 640k - EAC3 = 768k
   run     : si      (Default) Genera o aggiorna run_processing.sh.
             no      Esegue solo l'analisi senza creare/modificare il batch.
-
-NOTA ABC (Adaptive Bass Control):
-La scelta del motore legacy o vhcf è indipendente da ABC.
-Per disattivare ABC impostare BASS_CONTROL=off.
-Il sostegno adattivo FC fa parte di ABC: il batch trasferisce --fc-extra (0..+0.50 dB).
-Senza parametro esplicito il processore usa extra FC zero; i vecchi batch restano validi.
+NOTE:
+ABC (Adaptive Bass Control) +sostegno adattivo (FC) sono impostati da analyzer
 
 ESEMPI:
   ./audio_analyzer_psycho.sh eac3 no 768k si "film.mkv"

@@ -87,12 +87,10 @@ PARAMETRI:
   bitrate   : Es. 640k o 768k (default: 640k per AC3, 768k per EAC3).
   preset    : aegis | sonar | wide | aura | voiceita (default: sonar).
   --        : termina le opzioni prima dei nomi file.
-  --mains-bass-trim <dB>: riduce i bassi dei 5 canali principali, da -1.50 a 0.00.
-  --lfe-trim <dB>: riduce il solo LFE, da -3.00 a 0.00.
-  --fc-extra <dB>: sostegno ABC del centrale, da 0.00 a +0.50 (default zero; ignorato in VOICEITA).
-  --bass-trim <dB>: opzione precedente, riduce i bassi di tutti i 6 canali, da -1.50 a 0.00.
-    Budget totale attenuazioni 3.00 dB; con --bass-trim resta 1.50 dB.
-    BASS_CONTROL=auto|off (default auto): off disattiva le correzioni ABC.
+  ABC       : l'analyzer calcola per ogni file le correzioni di bassi, LFE e sostegno del centrale;
+              il batch generato le passa al processore. Nell'uso diretto, senza valori forniti,
+              le correzioni restano a zero.
+  BASS_CONTROL=auto|off (default auto): auto applica le correzioni ricevute; off le disattiva.
 
 MODALITA' --files:  Processa soltanto i file elencati. 
 ESEMPIO:
